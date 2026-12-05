@@ -7,8 +7,8 @@ A two-player chess variant written in C# and Blazor WebAssembly. Play an UNO-sty
 ## Play with a friend
 
 1. Open the site and create a room.
-2. Share the eight-character room code with your friend.
-3. Your friend opens the same site, enters the code, and joins.
+2. Share the invite link or eight-character room code with your friend.
+3. The invite link joins automatically. With a code, your friend opens the site, enters the code, and joins.
 4. Keep both browser tabs open for the entire game. The room creator starts with the white pieces.
 
 No account, download, or payment is required. A room holds exactly two players. Cards and game state are kept in memory; refreshing or closing the room creator's tab ends that room. Room codes are invitations, so share yours with the person you want to play.
@@ -79,7 +79,7 @@ node scripts/rooms.test.mjs
 node scripts/cards.test.mjs
 ```
 
-These suites have no test-framework dependencies. They cover chess and card rules, hidden-hand views, session messages, connection lifecycle, and room transport behavior using local fakes. The automated tests do not require a live signaling service or browser.
+These suites have no test-framework dependencies. They cover chess and card rules, hidden-hand views, session messages, connection lifecycle, and room transport behavior using local fakes. The transport suite also exercises serialization in the actual bundled PeerJS library. The automated tests do not require a live signaling service or browser.
 
 Build a static release:
 

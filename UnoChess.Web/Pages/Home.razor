@@ -29,7 +29,7 @@
         <main class="lobby">
             <section class="lobby-controls">
                 <h1>Uno Chess</h1>
-                @if (Session.HasRoom)
+                @if (Session.HasRoom && Session.IsHost)
                 {
                     <div class="room-panel waiting-panel">
                         <h2>Waiting for opponent</h2>
@@ -38,6 +38,22 @@
                         <button class="button button-primary full-width" @onclick="Session.CopyInvite">Copy invite link</button>
                         <div class="waiting-status" role="status"><span class="spinner"></span> @Session.Status</div>
                         <p class="connection-note">Keep this tab open while your opponent joins.</p>
+                    </div>
+                }
+                else if (Session.HasRoom || (Session.Busy && !Session.IsHost))
+                {
+                    <div class="room-panel waiting-panel">
+                        <h2>@(Session.Error is null ? "Connecting to room" : "Could not join room")</h2>
+                        @if (Session.HasRoom) { <p>Room @Session.RoomCode</p> }
+                        <div class="waiting-status" role="status">
+                            @if (Session.Error is null) { <span class="spinner"></span> }
+                            @Session.Status
+                        </div>
+                        @if (Session.Error is not null)
+                        {
+                            <button class="button button-primary full-width" disabled="@Session.Busy" @onclick="RetryJoin">Try again</button>
+                        }
+                        <button class="local-button" @onclick="ReturnToJoin">@(Session.Error is null ? "Cancel" : "Change room code")</button>
                     </div>
                 }
                 else
@@ -216,6 +232,7 @@
 
 @code {
     private string _roomInput = "";
+    private string? _pendingInvite, _inviteSourceUri;
     private bool _confirmLeave, _privacyCurtain, _choosingColor, _dismissResult;
     private UnoCard? _selectedCard;
     private int? _selectedSquare, _promotionTo;
@@ -243,6 +260,14 @@
             var binding = await module.InvokeAsync<IJSObjectReference>("bindCardDrag", _dragRoot, _dragReference);
             if (_disposed) { await binding.InvokeVoidAsync("dispose"); await binding.DisposeAsync(); return; }
             _cardDrag = binding;
+            var invite = _pendingInvite;
+            _pendingInvite = null;
+            if (invite is not null && Navigation.Uri == _inviteSourceUri
+                && !Session.Busy && !Session.HasRoom && Session.View is null)
+            {
+                await Session.JoinRoom(invite);
+                if (_disposed) return;
+            }
         }
         if (!CanDropCard) await CancelDrag();
         if (_pendingReverseRotation && _cardModule is not null && Session.View is not null)
@@ -277,7 +302,12 @@
         foreach (var item in query)
         {
             var pair = item.Split('=', 2);
-            if (pair.Length == 2 && pair[0] == "room") _roomInput = Uri.UnescapeDataString(pair[1]);
+            if (pair.Length == 2 && pair[0] == "room")
+            {
+                _roomInput = Uri.UnescapeDataString(pair[1]);
+                _pendingInvite = _roomInput;
+                _inviteSourceUri = Navigation.Uri;
+            }
         }
     }
     private async Task HandleKeyDown(KeyboardEventArgs args)
@@ -333,7 +363,23 @@
         StateHasChanged();
         await CancelDrag();
     });
-    private Task JoinRoom() => Session.JoinRoom(_roomInput.Trim());
+    private Task JoinRoom()
+    {
+        _pendingInvite = null;
+        return Session.JoinRoom(_roomInput.Trim());
+    }
+    private async Task RetryJoin()
+    {
+        if (Session.Busy || Session.IsHost || Session.View is not null) return;
+        if (Session.HasRoom) _roomInput = Session.RoomCode;
+        await Session.JoinRoom(_roomInput.Trim());
+    }
+    private async Task ReturnToJoin()
+    {
+        if (Session.IsHost || Session.View is not null) return;
+        if (Session.HasRoom) _roomInput = Session.RoomCode;
+        await Session.Leave();
+    }
     private bool IsMyTurn => Session.Connected && Session.View is { } view && view.CurrentPlayer == Session.Seat && view.Phase != "finished";
     private bool CanMove => IsMyTurn && Session.View!.Phase == "move" && !Session.Busy && !_rotating;
     private bool CanSubmitCard => IsMyTurn && Session.View!.Phase == "card" && !Session.Busy && !_privacyCurtain && !_disposed && !_rotating;

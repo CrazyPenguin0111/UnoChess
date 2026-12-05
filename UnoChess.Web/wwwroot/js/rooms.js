@@ -7,6 +7,17 @@ let acceptedGuest = null;
 let cancelOpen = null;
 let messageChain = Promise.resolve();
 const pendingConnections = new Set();
+const scheduledTimers = new Set();
+
+function later(action, delay) {
+    const timer = setTimeout(() => { scheduledTimers.delete(timer); action(); }, delay);
+    scheduledTimers.add(timer);
+    return timer;
+}
+function cancelTimer(timer) {
+    clearTimeout(timer);
+    scheduledTimers.delete(timer);
+}
 
 function randomCode() {
     return Array.from(crypto.getRandomValues(new Uint8Array(8)), n => alphabet[n % alphabet.length]).join('');
@@ -17,15 +28,17 @@ function notify(method, ...args) {
     return Promise.resolve();
 }
 function fail(message) {
-    clearTimeout(timeout);
-    notify('OnNetworkError', message);
+    const target = callback;
+    close();
+    if (target) void target.invokeMethodAsync('OnNetworkError', message).catch(() => {});
 }
 export function close() {
     generation++;
     const cancel = cancelOpen;
     cancelOpen = null;
     cancel?.();
-    clearTimeout(timeout);
+    for (const timer of scheduledTimers) clearTimeout(timer);
+    scheduledTimers.clear();
     clearInterval(heartbeat);
     callback = null;
     const oldPeer = peer;
@@ -38,29 +51,46 @@ export function close() {
     oldPeer?.destroy();
 }
 function attach(conn, host, currentGeneration) {
+    if (!conn || typeof conn.on !== 'function' || typeof conn.close !== 'function')
+        throw new Error('The room connection could not be created.');
     if (host && (connection || acceptedGuest)) {
+        pendingConnections.add(conn);
+        let rejectedClosed = false;
+        const closeRejected = () => { rejectedClosed = true; pendingConnections.delete(conn); conn.close(); };
         conn.on('open', () => {
+            if (generation !== currentGeneration || rejectedClosed) { closeRejected(); return; }
             conn.send(JSON.stringify({ type: 'rejected', message: 'This room already has two players.' }));
-            setTimeout(() => conn.close(), 250);
+            later(closeRejected, 250);
         });
-        setTimeout(() => conn.close(), 5000);
+        later(closeRejected, 5000);
         return;
     }
     connection = conn;
     pendingConnections.add(conn);
-    const openTimeout = setTimeout(() => {
-        if (!conn.open) {
-            conn.close();
-            if (connection === conn) connection = null;
+    let opened = false, retired = false;
+    const retire = () => {
+        retired = true;
+        cancelTimer(openTimeout);
+        pendingConnections.delete(conn);
+        if (connection === conn) connection = null;
+        if (opened) clearInterval(heartbeat);
+        conn.close();
+    };
+    const openTimeout = later(() => {
+        if (generation !== currentGeneration || connection !== conn || retired) return;
+        if (!opened) {
+            retire();
             if (!host) fail('Could not reach this room. Check the code and keep the host tab open. Some networks require a TURN relay.');
         }
     }, 25000);
     conn.on('open', async () => {
-        clearTimeout(openTimeout);
+        if (generation !== currentGeneration || connection !== conn || retired) { conn.close(); return; }
+        if (opened) return;
+        opened = true;
+        cancelTimer(openTimeout);
         pendingConnections.delete(conn);
-        if (generation !== currentGeneration) { conn.close(); return; }
         if (host) acceptedGuest = conn.peer;
-        clearTimeout(timeout);
+        cancelTimer(timeout);
         lastSeen = Date.now();
         heartbeat = setInterval(() => {
             if (connection !== conn || !conn.open) return;
@@ -72,7 +102,7 @@ function attach(conn, host, currentGeneration) {
     });
     let windowStart = Date.now(), received = 0;
     conn.on('data', data => {
-        if (generation !== currentGeneration || connection !== conn) return;
+        if (generation !== currentGeneration || connection !== conn || retired || !opened) return;
         if (typeof data !== 'string' || data.length > 65536) return;
         lastSeen = Date.now();
         let parsed;
@@ -86,37 +116,57 @@ function attach(conn, host, currentGeneration) {
         messageChain = messageChain.then(() => generation === currentGeneration ? notify('OnMessage', data) : undefined);
     });
     conn.on('close', () => {
-        clearTimeout(openTimeout);
+        cancelTimer(openTimeout);
         pendingConnections.delete(conn);
-        if (generation !== currentGeneration || connection !== conn) return;
+        if (generation !== currentGeneration || connection !== conn || retired) return;
+        retired = true;
         clearInterval(heartbeat);
         connection = null;
-        notify('OnDisconnected');
+        if (opened) notify('OnDisconnected');
+        else if (!host) fail('The connection closed before the room was ready. Try joining again.');
     });
     conn.on('error', () => {
-        if (generation === currentGeneration) fail('The peer connection failed. Try another network or create a new room.');
+        if (generation !== currentGeneration || connection !== conn || retired) return;
+        retire();
+        // An unused host room remains available after a failed guest negotiation.
+        if (!host || opened) fail('The peer connection failed. Try another network or create a new room.');
     });
 }
 async function openPeer(dotnet, code, host) {
     close();
     callback = dotnet;
     const currentGeneration = generation;
-    if (!window.Peer) throw new Error('The room connection library could not load. Reload the page.');
+    if (!window.Peer) { close(); throw new Error('The room connection library could not load. Reload the page.'); }
     return new Promise((resolve, reject) => {
         let ready = false;
         cancelOpen = () => reject(new Error('Connection cancelled.'));
-        const instance = host ? new window.Peer(prefix + code, peerOptions) : new window.Peer(undefined, peerOptions);
+        const rejectSetup = message => {
+            if (generation !== currentGeneration) return;
+            cancelOpen = null;
+            reject(new Error(message));
+            close();
+        };
+        let instance;
+        try { instance = host ? new window.Peer(prefix + code, peerOptions) : new window.Peer(undefined, peerOptions); }
+        catch { rejectSetup('The room connection could not start. Reload the page and try again.'); return; }
         peer = instance;
-        timeout = setTimeout(() => {
-            if (!ready) { cancelOpen = null; reject(new Error('Room service timed out. Check your connection and try again.')); instance.destroy(); }
+        timeout = later(() => {
+            if (generation !== currentGeneration || peer !== instance) return;
+            if (!ready) rejectSetup('Room service timed out. Check your connection and try again.');
             else if (!host && !connection?.open) fail('Could not connect. Check the room code and ask the host to keep their tab open.');
         }, 25000);
         instance.on('open', () => {
             if (generation !== currentGeneration || ready) return;
+            try {
+                if (host) cancelTimer(timeout);
+                // PeerJS 1.5.5 names the unencoded string serializer "raw".
+                else attach(instance.connect(prefix + code, { reliable: true, serialization: 'raw' }), false, currentGeneration);
+            } catch {
+                rejectSetup('The room connection could not start. Reload the page and try again.');
+                return;
+            }
             ready = true;
             cancelOpen = null;
-            if (host) clearTimeout(timeout);
-            else attach(instance.connect(prefix + code, { reliable: true, serialization: 'none' }), false, currentGeneration);
             resolve(code);
         });
         instance.on('connection', conn => {
@@ -132,12 +182,16 @@ async function openPeer(dotnet, code, host) {
                 'browser-incompatible': 'This browser does not support WebRTC. Try a current Chrome, Firefox, Edge or Safari.'
             };
             const message = messages[error.type] || 'The room connection failed. Please try again.';
-            if (!ready) { cancelOpen = null; clearTimeout(timeout); reject(new Error(message)); }
+            if (!ready) rejectSetup(message);
             else if (!connection?.open) fail(message);
         });
         instance.on('disconnected', () => {
             if (generation === currentGeneration && !instance.destroyed) {
-                setTimeout(() => { if (peer === instance && instance.disconnected && !instance.destroyed) instance.reconnect(); }, 1500);
+                later(() => {
+                    if (generation !== currentGeneration || peer !== instance || !instance.disconnected || instance.destroyed) return;
+                    try { instance.reconnect(); }
+                    catch { fail('The room service could not reconnect. Create a new room and try again.'); }
+                }, 1500);
             }
         });
     });

@@ -31,7 +31,7 @@ public sealed partial class GameSession(IJSRuntime js, NavigationManager navigat
     private async Task<IJSObjectReference> Module()
     {
         reference ??= DotNetObjectReference.Create(this);
-        return module ??= await js.InvokeAsync<IJSObjectReference>("import", "./js/rooms.js");
+        return module ??= await js.InvokeAsync<IJSObjectReference>("import", "./js/rooms.js?v=2");
     }
 
     public async Task CreateRoom()

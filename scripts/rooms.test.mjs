@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 
 // The production transport runs unchanged except for its deployment configuration.
 // Fake peers, callbacks and a virtual clock make these tests independent of the
@@ -155,7 +156,7 @@ test('normalizes join codes and rejects invalid room codes before creating a pee
     peer.emit('open');
     assert.equal(await ready, 'ABCD2345');
     assert.equal(peer.connections[0].peer, 'unochess-v1-ABCD2345');
-    assert.deepEqual(peer.connections[0].options, { reliable: true, serialization: 'none' });
+    assert.deepEqual(peer.connections[0].options, { reliable: true, serialization: 'raw' });
     peer.connections[0].openNow();
     await flush();
     assert.equal(count(f, 'OnConnected'), 1);
@@ -316,6 +317,159 @@ test('reports a missing room and does not reconnect a superseded peer', async ()
     f.rooms.close();
     f.clock.tick(1500);
     assert.equal(peer.reconnects, 0);
+});
+
+test('the production serializer constructs and exchanges strings with the actual bundled PeerJS', async () => {
+    const f = await fixture();
+    const joining = f.rooms.join(f.callback, 'ABCD2345');
+    const transportPeer = Peer.instances.at(-1);
+    transportPeer.emit('open');
+    await joining;
+    const transportOptions = transportPeer.connections[0].options;
+
+    // Run the shipped library, not a model of its serializer registry. Signaling
+    // and RTC are deliberately offline; only native channel operations are stubbed.
+    const sandbox = {
+        window: {}, navigator: { userAgent: 'Node compatibility test', platform: 'Linux' },
+        console, setTimeout: () => 0, clearTimeout: () => {}, TextEncoder, TextDecoder
+    };
+    sandbox.window.navigator = sandbox.navigator;
+    vm.createContext(sandbox);
+    const bundle = await readFile(new URL('../UnoChess.Web/wwwroot/vendor/peerjs.min.js', import.meta.url), 'utf8');
+    vm.runInContext(bundle, sandbox);
+    // With RTC absent the constructor builds its real registry but does not open
+    // a signaling socket. Install the RTC stub only for the connect() contract.
+    const actualPeer = new sandbox.window.Peer('offline-regression-test');
+    assert.throws(() => actualPeer.connect('other-peer', { serialization: 'none' }), /not a constructor/,
+        'The old serializer name reproduces the production join failure');
+    class NativeConnection {
+        constructor(config) { this.config = config; this.signalingState = 'stable'; }
+        createDataChannel(label, options) {
+            return { label, ordered: options.ordered, readyState: 'open', bufferedAmount: 0,
+                sent: [], listeners: new Map(), send(value) { this.sent.push(value); }, close() {},
+                addEventListener(type, handler) { this.listeners.set(type, handler); },
+                receive(data) { this.onmessage?.({ data }); this.listeners.get('message')?.({ data }); } };
+        }
+        async createOffer() { return { type: 'offer', sdp: '' }; }
+        async setLocalDescription(description) { this.localDescription = description; }
+        close() { this.signalingState = 'closed'; }
+    }
+    sandbox.RTCPeerConnection = NativeConnection;
+    const actualConnection = actualPeer.connect('other-peer', transportOptions);
+    assert.equal(actualConnection.serialization, 'raw');
+    assert.ok(actualConnection.peerConnection instanceof NativeConnection);
+    const received = [];
+    actualConnection.on('data', data => received.push(data));
+    actualConnection.dataChannel.onopen();
+    const message = '{"type":"state","revision":7}';
+    actualConnection.send(message);
+    actualConnection.dataChannel.receive(message);
+    assert.deepEqual(actualConnection.dataChannel.sent, [message]);
+    assert.deepEqual(received, [message]);
+    await flush();
+    actualConnection.close();
+    actualPeer.destroy();
+    f.rooms.close();
+});
+
+test('synchronous peer construction failure rejects promptly and allows a clean retry', async () => {
+    const f = await fixture();
+    globalThis.window.Peer = class { constructor() { throw new Error('Browser initialization failed'); } };
+    await assert.rejects(f.rooms.join(f.callback, 'ABCD2345'), /could not start/);
+    assert.equal(f.clock.jobs.size, 0);
+    globalThis.window.Peer = Peer;
+    const retry = f.rooms.create(f.callback);
+    Peer.instances.at(-1).emit('open');
+    await retry;
+    assert.deepEqual(f.calls, []);
+    f.rooms.close();
+});
+
+test('synchronous connect failure rejects the join promise and silences late callbacks', async () => {
+    const f = await fixture();
+    const joining = f.rooms.join(f.callback, 'ABCD2345');
+    const rejection = assert.rejects(joining, /could not start/);
+    const oldPeer = Peer.instances.at(-1);
+    oldPeer.connect = () => { throw new TypeError('Serializer is not a constructor'); };
+    assert.doesNotThrow(() => oldPeer.emit('open'));
+    await rejection;
+    assert.ok(oldPeer.destroyed);
+    assert.equal(f.clock.jobs.size, 0);
+    oldPeer.emit('open'); oldPeer.emit('error', { type: 'network' }); oldPeer.emit('disconnected');
+    f.clock.tick(30000);
+    await flush();
+    assert.deepEqual(f.calls, []);
+    f.rooms.close();
+});
+
+test('an unavailable connection result rejects without poisoning cleanup', async () => {
+    const f = await fixture();
+    const joining = f.rooms.join(f.callback, 'ABCD2345');
+    const rejection = assert.rejects(joining, /could not start/);
+    const peer = Peer.instances.at(-1);
+    peer.connect = () => undefined;
+    assert.doesNotThrow(() => peer.emit('open'));
+    await rejection;
+    assert.ok(peer.destroyed);
+    assert.equal(f.clock.jobs.size, 0);
+    assert.doesNotThrow(() => f.rooms.close());
+});
+
+test('failed or timed-out host negotiations release the seat and cannot interrupt a retry', async () => {
+    for (const failure of ['error', 'timeout', 'close']) {
+        const f = await hosted();
+        const abandoned = new Connection('abandoned');
+        f.peer.accept(abandoned);
+        if (failure === 'timeout') f.clock.tick(25000);
+        else if (failure === 'close') abandoned.close();
+        else abandoned.emit('error');
+        assert.ok(abandoned.closed);
+        assert.deepEqual(f.calls, []);
+        const retry = new Connection('retry');
+        f.peer.accept(retry); retry.openNow(); await flush();
+        abandoned.emit('error'); abandoned.emit('open'); abandoned.emit('data', '{"type":"action"}');
+        await flush();
+        assert.equal(count(f, 'OnConnected'), 1);
+        assert.equal(count(f, 'OnNetworkError'), 0);
+        assert.equal(count(f, 'OnDisconnected'), 0);
+        assert.equal(count(f, 'OnMessage'), 0);
+        f.rooms.send('retry state');
+        assert.deepEqual(retry.sent, ['retry state']);
+        f.rooms.close();
+        assert.equal(f.clock.jobs.size, 0);
+    }
+});
+
+test('failed guest negotiation reports once, closes resources and ignores delayed events', async () => {
+    const f = await fixture();
+    const joining = f.rooms.join(f.callback, 'ABCD2345');
+    const peer = Peer.instances.at(-1); peer.emit('open'); await joining;
+    const pending = peer.connections[0];
+    f.clock.tick(25000); await flush();
+    assert.equal(count(f, 'OnNetworkError'), 1);
+    assert.ok(peer.destroyed && pending.closed);
+    assert.equal(f.clock.jobs.size, 0);
+    pending.emit('open'); pending.emit('error'); peer.emit('error', { type: 'network' });
+    f.clock.tick(30000); await flush();
+    assert.equal(count(f, 'OnNetworkError'), 1);
+    assert.equal(count(f, 'OnConnected'), 0);
+    f.rooms.close();
+});
+
+test('closing a room cancels pending third-guest and reconnect timers', async () => {
+    const f = await connected();
+    const third = new Connection('third');
+    f.peer.accept(third);
+    f.peer.disconnected = true;
+    f.peer.emit('disconnected');
+    assert.ok(f.clock.jobs.size > 0);
+    f.rooms.close();
+    assert.ok(third.closed);
+    assert.equal(f.clock.jobs.size, 0);
+    third.emit('open');
+    f.clock.tick(30000);
+    assert.equal(third.sent.length, 0);
+    assert.equal(f.peer.reconnects, 0);
 });
 
 let failures = 0;

@@ -67,6 +67,74 @@ await delayed.Leave();
 await creating;
 Check(!delayed.Busy && !delayed.HasRoom && delayed.Error is null, "Cancelled creation cannot resurrect a left room");
 
+var retryRuntime = new FakeRuntime();
+retryRuntime.Module.JoinFailure = "The room connection could not start.\nInternal JavaScript details";
+await using var retryGuest = new GameSession(retryRuntime, new FakeNavigation());
+await retryGuest.JoinRoom("ABCDEFGH");
+Check(!retryGuest.Busy && !retryGuest.Connected && !retryGuest.HasRoom && retryGuest.View is null &&
+    retryGuest.Error == "The room connection could not start." && retryGuest.Status == "Could not join this room.",
+    "A failed join clears Connecting busy state and exposes a concise error");
+retryRuntime.Module.JoinFailure = null;
+await retryGuest.JoinRoom("abcd-efgh");
+Check(retryRuntime.Module.JoinCalls == 2 && retryGuest.RoomCode == "ABCDEFGH" && retryGuest.Seat == 1 &&
+    !retryGuest.Busy && retryGuest.Error is null,
+    "Retrying a failed join starts a fresh attempt and clears the old error");
+await retryGuest.OnConnected();
+await retryGuest.OnMessage(firstSnapshot);
+Check(retryGuest.Connected && retryGuest.View?.Hand.Count == 5 && retryGuest.Status == "Connected." && retryGuest.Error is null,
+    "A retried join receives the host snapshot and reaches a playable session");
+await retryGuest.OnNetworkError("Room not found. Check the room code.");
+Check(!retryGuest.Busy && !retryGuest.Connected && retryGuest.Error?.Contains("Room not found") == true,
+    "A later connection failure also clears busy state for retry");
+await retryGuest.JoinRoom("JKLMNPQR");
+await retryGuest.OnConnected();
+Check(retryRuntime.Module.JoinCalls == 3 && retryGuest.RoomCode == "JKLMNPQR" && retryGuest.Connected &&
+    retryGuest.Error is null && retryGuest.View is null,
+    "Retrying a network error clears the previous room's private snapshot");
+
+var joinRuntime = new FakeRuntime();
+joinRuntime.Module.DelayJoin = true;
+await using var joiningGuest = new GameSession(joinRuntime, new FakeNavigation());
+var failingJoin = joiningGuest.JoinRoom("ABCDEFGH");
+Check(!failingJoin.IsCompleted && joiningGuest.Busy && !joiningGuest.Connected,
+    "Join remains busy while its transport promise is pending");
+joinRuntime.Module.PendingJoin!.SetException(new JSException("The signaling request failed."));
+await failingJoin;
+Check(!joiningGuest.Busy && !joiningGuest.HasRoom && joiningGuest.Error == "The signaling request failed.",
+    "An asynchronously rejected join exits Connecting and permits another attempt");
+var cancelledJoin = joiningGuest.JoinRoom("ABCDEFGH");
+await joiningGuest.Leave();
+await cancelledJoin;
+Check(!joiningGuest.Busy && !joiningGuest.Connected && !joiningGuest.HasRoom && joiningGuest.View is null &&
+    joiningGuest.Error is null && joiningGuest.Status == "Create or join a game.",
+    "Cancelling a pending join cannot restore its room or display a stale cancellation error");
+joinRuntime.Module.DelayJoin = false;
+await joiningGuest.JoinRoom("JKLMNPQR");
+await joiningGuest.OnConnected();
+Check(joiningGuest.Connected && joiningGuest.RoomCode == "JKLMNPQR" && !joiningGuest.Busy && joiningGuest.Error is null,
+    "Joining succeeds again after cancelling an earlier attempt");
+
+// A transport may settle an old promise after cancellation. Keep that promise
+// alive deliberately to verify the service's generation guard independently.
+var lateJoinRuntime = new FakeRuntime();
+lateJoinRuntime.Module.DelayJoin = true;
+lateJoinRuntime.Module.CancelPendingOnClose = false;
+await using var lateJoinGuest = new GameSession(lateJoinRuntime, new FakeNavigation());
+var oldJoin = lateJoinGuest.JoinRoom("ABCDEFGH");
+var oldJoinCompletion = lateJoinRuntime.Module.PendingJoin!;
+await lateJoinGuest.Leave();
+var newJoin = lateJoinGuest.JoinRoom("JKLMNPQR");
+var newJoinCompletion = lateJoinRuntime.Module.PendingJoin!;
+oldJoinCompletion.SetResult("ABCDEFGH");
+await oldJoin;
+Check(lateJoinGuest.Busy && !newJoin.IsCompleted && !lateJoinGuest.HasRoom && lateJoinGuest.Error is null,
+    "A stale successful join cannot overwrite the new room or clear its Connecting state");
+newJoinCompletion.SetResult("JKLMNPQR");
+await newJoin;
+await lateJoinGuest.OnConnected();
+Check(lateJoinGuest.Connected && lateJoinGuest.RoomCode == "JKLMNPQR" && !lateJoinGuest.Busy && lateJoinGuest.Error is null,
+    "Only the newest join attempt can establish the active room");
+
 // Exercise two independent browser services using only their public actions and
 // the exact serialized messages produced by the bridge. Seeding the engine is
 // the sole test injection; all cards, chess moves, wins and rematches are real.
@@ -298,6 +366,11 @@ sealed class FakeModule : IJSObjectReference
 {
     public List<string> Sent { get; } = [];
     public bool DelayCreate { get; set; }
+    public bool DelayJoin { get; set; }
+    public bool CancelPendingOnClose { get; set; } = true;
+    public string? JoinFailure { get; set; }
+    public int JoinCalls { get; private set; }
+    public TaskCompletionSource<string>? PendingJoin { get; private set; }
     private TaskCompletionSource<string>? pending;
     public async ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
     {
@@ -306,9 +379,23 @@ sealed class FakeModule : IJSObjectReference
             if (DelayCreate) { pending = new(); return (TValue)(object)await pending.Task; }
             return (TValue)(object)"ABCDEFGH";
         }
-        if (identifier == "join") return (TValue)(object)(args![1] as string)!;
+        if (identifier == "join")
+        {
+            JoinCalls++;
+            if (JoinFailure is not null) throw new JSException(JoinFailure);
+            if (DelayJoin)
+            {
+                PendingJoin = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return (TValue)(object)await PendingJoin.Task;
+            }
+            return (TValue)(object)(args![1] as string)!;
+        }
         if (identifier == "send") Sent.Add((string)args![0]!);
-        if (identifier == "close") pending?.TrySetException(new JSException("Connection cancelled."));
+        if (identifier == "close" && CancelPendingOnClose)
+        {
+            pending?.TrySetException(new JSException("Connection cancelled."));
+            PendingJoin?.TrySetException(new JSException("Connection cancelled."));
+        }
         return default!;
     }
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken token, object?[]? args) => InvokeAsync<TValue>(identifier, args);
