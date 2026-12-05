@@ -1,0 +1,39 @@
+@using UnoChess.Core
+<svg class="chess-piece @(Piece.Color == PieceColor.White ? "piece-white" : "piece-black")" viewBox="0 0 64 64" aria-hidden="true">
+    <g fill="currentColor" stroke="var(--piece-outline)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+        @switch (Piece.Kind)
+        {
+            case PieceKind.Pawn:
+                <circle cx="32" cy="17" r="8" />
+                <path d="M25 26h14l-3 8 5 12H23l5-12z" />
+                <path d="M23 46h18l4 8H19z" />
+                break;
+            case PieceKind.Rook:
+                <path d="M18 12h7v7h7v-7h7v7h7v-7h1v15l-7 6 2 15H22l2-15-6-6z" />
+                <path d="M21 47h22l4 8H17zM23 28h18" />
+                break;
+            case PieceKind.Knight:
+                <path d="m22 47 4-13-10 3-3-8 10-12 3-9 8 6c16 2 18 15 11 33z" />
+                <path d="m27 23 4 1m3 8c-6 3-7 8-7 15M21 47h24l3 8H17z" />
+                break;
+            case PieceKind.Bishop:
+                <circle cx="32" cy="10" r="3" />
+                <path d="M32 13c-16 13-13 20-4 24l-6 10h20l-6-10c9-4 12-11-4-24z" />
+                <path d="m35 19-7 10M21 47h22l4 8H17z" />
+                break;
+            case PieceKind.Queen:
+                <path d="m17 22 7 7 8-13 8 13 7-7-5 23H22z" />
+                <circle cx="16" cy="19" r="3" /><circle cx="32" cy="12" r="3" /><circle cx="48" cy="19" r="3" />
+                <path d="M22 39h20M21 46h22l5 9H16z" />
+                break;
+            case PieceKind.King:
+                <path d="M32 7v14m-6-8h12" fill="none" stroke-width="3.5" />
+                <path d="M32 24c-10-12-24 3-10 14l2 8h16l2-8c14-11 0-26-10-14z" />
+                <path d="M24 39h16M22 46h20l5 9H17z" />
+                break;
+        }
+    </g>
+</svg>
+@code {
+    [Parameter, EditorRequired] public Piece Piece { get; set; } = default!;
+}

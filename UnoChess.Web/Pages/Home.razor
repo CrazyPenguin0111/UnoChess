@@ -1,0 +1,334 @@
+@page "/"
+@using UnoChess.Core
+@using UnoChess.Web.Services
+@implements IDisposable
+@inject GameSession Session
+@inject NavigationManager Navigation
+
+<PageTitle>Uno Chess</PageTitle>
+<div class="app-shell" @onkeydown="HandleKeyDown" inert="@HasModal" aria-hidden="@(HasModal ? "true" : "false")">
+    <header class="site-header">
+        <a class="brand" href="./" aria-label="Uno Chess home">Uno Chess</a>
+        <nav class="header-actions" aria-label="Main navigation">
+            <button class="text-button rules-button" @onclick="() => _showRules = true">Rules</button>
+            @if (Session.HasRoom || Session.View is not null)
+            {
+                <button class="text-button leave-button" @onclick="() => _confirmLeave = true">Leave game</button>
+            }
+        </nav>
+    </header>
+
+    @if (!string.IsNullOrEmpty(Session.Error))
+    {
+        <div class="error-banner" role="alert"><span>!</span> @Session.Error</div>
+    }
+
+    @if (Session.View is null)
+    {
+        <main class="lobby">
+            <section class="lobby-controls">
+                <h1>Uno Chess</h1>
+                <p class="lobby-description">Play a card, then make that many chess moves.</p>
+                @if (Session.HasRoom)
+                {
+                    <div class="room-panel waiting-panel">
+                        <h2>Waiting for opponent</h2>
+                        <p>Share the room code or invite link.</p>
+                        <button class="room-code-large" @onclick="Session.CopyCode" title="Copy room code">@Session.RoomCode <span>Copy</span></button>
+                        <button class="button button-primary full-width" @onclick="Session.CopyInvite">Copy invite link</button>
+                        <div class="waiting-status" role="status"><span class="spinner"></span> @Session.Status</div>
+                        <p class="connection-note">Keep this tab open while your opponent joins.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="room-panel">
+                        <h2>Play with a friend</h2>
+                        <button class="button button-primary full-width" disabled="@Session.Busy" @onclick="Session.CreateRoom">@(Session.Busy ? "Connecting…" : "Create a room")</button>
+                        <div class="divider"><span>or join a room</span></div>
+                        <form class="join-form" @onsubmit="JoinRoom" @onsubmit:preventDefault>
+                            <label class="sr-only" for="room-code">Room code</label>
+                            <input id="room-code" @bind="_roomInput" @bind:event="oninput" placeholder="Room code" maxlength="40" autocomplete="off" spellcheck="false" disabled="@Session.Busy" />
+                            <button class="button button-secondary" type="submit" disabled="@(Session.Busy || string.IsNullOrWhiteSpace(_roomInput))">Join</button>
+                        </form>
+                        <button class="local-button" disabled="@Session.Busy" @onclick="Session.StartLocal">Play on the same device</button>
+                    </div>
+                }
+                <section class="quick-rules">
+                    <h2>How it works</h2>
+                    <ul><li>Each player starts with 5 cards.</li><li>Match the last card's color, number, or symbol.</li><li>The number on your card is your move count.</li><li>Win by checkmate or playing your last card.</li></ul>
+                    <button class="text-button" @onclick="() => _showRules = true">Full rules and special cards</button>
+                </section>
+            </section>
+            <section class="lobby-board" aria-label="Starting chess position">
+                <div class="demo-board">
+                    @for (var row = 0; row < 8; row++)
+                    {
+                        @for (var col = 0; col < 8; col++)
+                        {
+                            var square = row * 8 + col;
+                            <div class="demo-square @((row + col) % 2 == 0 ? "square-light" : "square-dark")">
+                                @if (DemoPiece(square) is { } piece) { <ChessPiece Piece="piece" /> }
+                                @if (col == 0) { <span class="rank-label">@(8 - row)</span> }
+                                @if (row == 7) { <span class="file-label">@((char)('a' + col))</span> }
+                            </div>
+                        }
+                    }
+                </div>
+            </section>
+        </main>
+    }
+    else
+    {
+        var view = Session.View;
+        var myTurn = IsMyTurn;
+        var myColor = view.PlayerColors[Session.Seat];
+        var otherSeat = 1 - Session.Seat;
+        <main class="game-main">
+            <div class="game-heading">
+                <div><h1>@(Session.IsLocal ? "Local game" : "Online game")</h1></div>
+                <div class="match-meta">
+                    @if (!Session.IsLocal)
+                    {
+                        <button class="room-pill" @onclick="Session.CopyCode" title="Copy room code"><span>ROOM</span> @Session.RoomCode <span aria-hidden="true">▣</span></button>
+                    }
+                    <span class="connection-pill"><span class="live-dot @(Session.Connected ? "" : "muted-dot")"></span> @(Session.IsLocal ? "Pass and play" : Session.Connected ? "Connected" : "Disconnected")</span>
+                </div>
+            </div>
+            <div class="session-status" role="status">@Session.Status</div>
+            <div class="match-grid">
+                <section class="board-section" aria-label="Chess board">
+                    <div class="player-strip opponent-strip">
+                        <div class="player-avatar @(view.PlayerColors[otherSeat] == PieceColor.White ? "avatar-white" : "avatar-black")">♟</div>
+                        <div class="player-details"><strong>@PlayerName(otherSeat, false)</strong><span>@view.PlayerColors[otherSeat] pieces</span></div>
+                        <div class="opponent-card-count"><span class="mini-card-stack" aria-hidden="true"><i></i><i></i><i></i></span><strong>@view.HandCounts[otherSeat]</strong><span>cards</span></div>
+                        @if (view.CurrentPlayer == otherSeat && view.Phase != "finished") { <span class="turn-indicator">Their turn</span> }
+                    </div>
+                    <div class="chess-board @(myTurn && view.Phase == "move" ? "board-active" : "")" role="group" aria-label="Chess board, @myColor perspective">
+                        @for (var display = 0; display < 64; display++)
+                        {
+                            var square = myColor == PieceColor.White ? display : 63 - display;
+                            var piece = view.Board[square];
+                            var row = square / 8;
+                            var col = square % 8;
+                            var legal = IsDestination(square);
+                            var last = view.LastMove is { } lm && (lm.From == square || lm.To == square);
+                            var check = view.InCheck && piece?.Kind == PieceKind.King && piece.Color == view.PlayerColors[view.CurrentPlayer];
+                            <button class="board-square @((row + col) % 2 == 0 ? "square-light" : "square-dark") @(_selectedSquare == square ? "square-selected" : "") @(legal ? "square-legal" : "") @(last ? "square-last" : "") @(check ? "square-check" : "")" aria-label="@SquareLabel(square, piece, legal)" aria-pressed="@(_selectedSquare == square)" @onclick="() => SelectSquare(square)" disabled="@(!CanMove || _privacyCurtain)">
+                                @if (display % 8 == 0) { <span class="rank-label">@(8 - row)</span> }
+                                @if (display / 8 == 7) { <span class="file-label">@((char)('a' + col))</span> }
+                                @if (piece is not null) { <ChessPiece Piece="piece" /> }
+                                @if (legal) { <span class="legal-dot @(piece is not null ? "capture-ring" : "")"></span> }
+                            </button>
+                        }
+                    </div>
+                    <div class="player-strip own-strip">
+                        <div class="player-avatar @(myColor == PieceColor.White ? "avatar-white" : "avatar-black")">♟</div>
+                        <div class="player-details"><strong>@PlayerName(Session.Seat, true) <span class="you-label">YOU</span></strong><span>@myColor pieces</span></div>
+                        @if (view.Phase != "finished")
+                        {
+                            <span class="@(myTurn ? "your-turn-badge" : "waiting-badge")">@(myTurn ? "Your turn" : "Waiting for opponent")</span>
+                        }
+                    </div>
+                </section>
+                <aside class="game-sidebar">
+                    <section class="turn-panel">
+                        <div class="section-label"><span class="live-dot @(myTurn ? "" : "muted-dot")"></span> @(view.Phase == "finished" ? "GAME OVER" : myTurn ? "YOUR TURN" : "OPPONENT'S TURN")</div>
+                        <div class="discard-area">
+                            <div class="draw-pile" aria-label="Draw pile"><div class="stack-shadow"></div><UnoCardFace Card="view.TopCard" Back="true" /><span>DRAW PILE</span></div>
+                            <div class="discard-card"><UnoCardFace Card="view.TopCard" /><span>DISCARD</span></div>
+                        </div>
+                        <div class="active-color"><span class="color-dot color-@view.ActiveColor.ToString().ToLowerInvariant()"></span> Active color <strong>@view.ActiveColor</strong></div>
+                        <div class="turn-instruction" aria-live="polite"><h2>@TurnTitle</h2><p>@TurnInstruction</p></div>
+                        @if (view.Phase == "move")
+                        {
+                            <div class="moves-counter"><strong>@view.MovesRemaining</strong><span>chess move@(view.MovesRemaining == 1 ? "" : "s")<br />remaining</span></div>
+                        }
+                        else if (view.Phase == "card" && myTurn)
+                        {
+                            <button class="button button-secondary full-width draw-button" disabled="@(Session.Busy || HasPlayableCard || _privacyCurtain)" @onclick="DrawCard">Draw until playable</button>
+                            <p class="action-hint">@(HasPlayableCard ? "Choose a matching card below." : "Draw cards until you find a match.")</p>
+                        }
+                        @if (view.Phase == "finished")
+                        {
+                            <button class="button button-primary full-width" disabled="@(Session.Busy || !Session.Connected)" @onclick="Rematch">Play again</button>
+                        }
+                        @if (view.InCheck && view.Phase != "finished") { <div class="check-notice">Check. Your next chess move must protect your king.</div> }
+                    </section>
+                    <section class="activity-panel">
+                        <div class="section-label">MOVE HISTORY</div>
+                        <ol class="activity-log">
+                            @foreach (var entry in view.Log.TakeLast(5).Reverse())
+                            {
+                                <li>@entry</li>
+                            }
+                            @if (view.Log.Count == 0) { <li>Game started.</li> }
+                        </ol>
+                    </section>
+
+                </aside>
+                <section class="hand-panel" aria-label="Your cards">
+                    <div class="hand-heading"><div><span class="section-label">YOUR HAND</span><span class="hand-count">@view.Hand.Count card@(view.Hand.Count == 1 ? "" : "s")</span></div><span class="hand-instruction">@(myTurn && view.Phase == "card" ? "Select a matching card to play" : "")</span></div>
+                    <div class="hand-cards">
+                        @foreach (var card in view.Hand)
+                        {
+                            var playable = CanPlayCard(card);
+                            <button class="hand-card @(_selectedCard?.Id == card.Id ? "card-selected" : "") @(playable && myTurn && view.Phase == "card" && !_privacyCurtain ? "card-playable" : "")" disabled="@(!myTurn || view.Phase != "card" || !playable || Session.Busy || _privacyCurtain)" aria-label="@(_privacyCurtain ? "Hidden card" : CardName(card) + (playable ? ", playable" : ", no match"))" aria-pressed="@(_selectedCard?.Id == card.Id)" @onclick="() => SelectCard(card)">
+                                <UnoCardFace Card="card" Back="_privacyCurtain" />
+                                @if (!_privacyCurtain) { <span class="card-caption">@CardCaption(card)</span> }
+                                @if (playable && myTurn && view.Phase == "card" && !_privacyCurtain) { <span class="playable-dot" aria-hidden="true"></span> }
+                            </button>
+                        }
+                    </div>
+                    <div class="hand-action-row">
+                        @if (_selectedCard is { } selected && !_privacyCurtain && myTurn && view.Phase == "card")
+                        {
+                            <div class="selected-description"><strong>@CardName(selected)</strong><span>@CardEffect(selected)</span></div>
+                            <button class="button button-primary play-card-button" disabled="@Session.Busy" @onclick="PlaySelected">Play card</button>
+                        }
+                        else
+                        {
+                            <span class="hand-tip">Match the active color, number, or symbol. Wild cards always play.</span>
+                        }
+                    </div>
+                </section>
+            </div>
+        </main>
+    }
+    <footer class="site-footer"><span>Uno Chess · Unofficial chess variant</span><button class="text-button" @onclick="() => _showRules = true">Rules</button></footer>
+</div>
+
+@if (_showRules)
+{
+    <div class="modal-backdrop" @onkeydown="HandleKeyDown" @onclick="() => _showRules = false">
+        <section class="modal rules-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="rules-title" @onclick:stopPropagation>
+            <button class="modal-close" @onclick="() => _showRules = false" aria-label="Close rules">×</button>
+            <h2 id="rules-title">Rules</h2>
+            <p class="modal-intro">A two-player chess variant using a standard 108-card UNO deck.</p>
+            <div class="rules-steps"><div><span>01</span><h3>Match your card</h3><p>Start with 5 cards. Match the discard's color, number, or action symbol. Wild cards match anything.</p></div><div><span>02</span><h3>Make your moves</h3><p>A number card gives you that many consecutive chess moves. A 0 ends your turn. Action cards give you 1 move.</p></div><div><span>03</span><h3>Win the game</h3><p>Checkmate your opponent, or play your last card to win immediately. No need to call “UNO”.</p></div></div>
+            <div class="special-rules"><div><span class="rule-symbol rule-blue">⇄</span><p><strong>Reverse</strong>Swap armies and rotate the board 180°. Your new pieces are yours immediately.</p></div><div><span class="rule-symbol rule-red">⊘</span><p><strong>Skip</strong>Your opponent misses their next turn. You take 1 chess move first.</p></div><div><span class="rule-symbol rule-green">+2</span><p><strong>Draw 2 / Draw 4</strong>Your opponent draws that many cards. They still get their turn. Draw 4 is wild.</p></div><div><span class="rule-symbol rule-wild">✦</span><p><strong>Wild</strong>Choose the next active color, then take 1 chess move.</p></div></div>
+            <div class="rules-note"><strong>Other rules</strong><p>If you have no matching card, draw until you get one, then play it. Giving check ends your move sequence and lets your opponent respond, even after a Skip. Playing 0 may pass the turn while in check; your next chess move must resolve check. Standard legal chess moves, castling, en passant, and promotion apply. Kings cannot be captured. Stalemate is a draw. The deck contains 108 cards and reshuffles when needed.</p><p>Online rooms connect browser to browser. The host must keep their tab open. Local play hides each hand between turns.</p></div>
+            <button class="button button-primary full-width" @onclick="() => _showRules = false">Close</button>
+        </section>
+    </div>
+}
+@if (_privacyCurtain && Session.IsLocal && Session.View is { Phase: not "finished" })
+{
+    <div class="modal-backdrop privacy-backdrop" @onkeydown="HandleKeyDown"><section class="modal compact-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="privacy-title"><h2 id="privacy-title">Player @(Session.Seat + 1)'s turn</h2><p>Pass the device to Player @(Session.Seat + 1).<br />You are playing @Session.View.PlayerColors[Session.Seat].</p><button class="button button-primary full-width" @onclick="() => _privacyCurtain = false">Show my hand</button></section></div>
+}
+@if (_choosingColor)
+{
+    <div class="modal-backdrop" @onkeydown="HandleKeyDown"><section class="modal compact-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="color-title"><button class="modal-close" @onclick="() => _choosingColor = false" aria-label="Cancel color selection">×</button><h2 id="color-title">Choose a color</h2><p>Choose the active color for your wild card.</p><div class="color-options">@foreach (var color in new[] { CardColor.Red, CardColor.Yellow, CardColor.Green, CardColor.Blue }) { <button class="color-option color-@color.ToString().ToLowerInvariant()" @onclick="() => PlayCard(color)">@color</button> }</div></section></div>
+}
+@if (_promotionTo is not null)
+{
+    <div class="modal-backdrop" @onkeydown="HandleKeyDown"><section class="modal compact-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="promotion-title"><button class="modal-close" @onclick="() => _promotionTo = null" aria-label="Cancel promotion">×</button><h2 id="promotion-title">Promote pawn</h2><p>Choose a promotion piece.</p><div class="promotion-options">@foreach (var kind in new[] { PieceKind.Queen, PieceKind.Rook, PieceKind.Bishop, PieceKind.Knight }) { <button @onclick="() => Promote(kind)"><ChessPiece Piece="MakePiece(Session.View!.PlayerColors[Session.Seat], kind)" /><span>@kind</span></button> }</div></section></div>
+}
+@if (Session.View is { Phase: "finished" } finished && !_dismissResult)
+{
+    <div class="modal-backdrop" @onkeydown="HandleKeyDown"><section class="modal compact-modal result-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="result-title"><button class="modal-close" @onclick="() => _dismissResult = true" aria-label="View final board">×</button><h2 id="result-title">@(finished.Winner is null ? "Draw" : Session.IsLocal ? $"Player {finished.Winner + 1} wins" : finished.Winner == Session.Seat ? "You win" : "Opponent wins")</h2><p>@finished.Result</p><p class="result-status" role="status">@Session.Status</p><button class="button button-primary full-width" disabled="@(Session.Busy || !Session.Connected)" @onclick="Rematch">Play again</button><button class="text-button result-board-button" @onclick="() => _dismissResult = true">View board</button></section></div>
+}
+@if (_confirmLeave)
+{
+    <div class="modal-backdrop" @onkeydown="HandleKeyDown"><section class="modal compact-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="leave-title"><h2 id="leave-title">Leave game?</h2><p>This ends your current game.</p><button class="button button-primary full-width" @onclick="Leave">Leave game</button><button class="text-button result-board-button" @onclick="() => _confirmLeave = false">Keep playing</button></section></div>
+}
+
+@code {
+    private string _roomInput = "";
+    private bool _showRules, _confirmLeave, _privacyCurtain, _choosingColor, _dismissResult;
+    private UnoCard? _selectedCard;
+    private int? _selectedSquare, _promotionTo;
+    private int _previousSeat = -1, _previousRevision = -1;
+    private GameView? _previousView;
+    private ElementReference _activeDialog;
+    private string _focusedDialog = "";
+    private string DialogKey => _confirmLeave ? "leave" : Session.View?.Phase == "finished" && !_dismissResult ? "result" : _promotionTo is not null ? "promotion" : _choosingColor ? "color" : _privacyCurtain && Session.IsLocal && Session.View?.Phase != "finished" ? "privacy" : _showRules ? "rules" : "";
+    private bool HasModal => DialogKey.Length > 0;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var dialog = DialogKey;
+        if (dialog != _focusedDialog)
+        {
+            _focusedDialog = dialog;
+            if (dialog.Length > 0) await _activeDialog.FocusAsync();
+        }
+    }
+    protected override void OnInitialized()
+    {
+        Session.Changed += SessionChanged;
+        var query = new Uri(Navigation.Uri).Query.TrimStart('?').Split('&');
+        foreach (var item in query)
+        {
+            var pair = item.Split('=', 2);
+            if (pair.Length == 2 && pair[0] == "room") _roomInput = Uri.UnescapeDataString(pair[1]);
+        }
+    }
+    private void HandleKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key != "Escape") return;
+        _showRules = false; _confirmLeave = false; _choosingColor = false; _promotionTo = null;
+        _selectedCard = null; _selectedSquare = null;
+        if (Session.View?.Phase == "finished") _dismissResult = true;
+    }
+    public void Dispose() => Session.Changed -= SessionChanged;
+    private void SessionChanged() => _ = InvokeAsync(() =>
+    {
+        if (Session.View is { } view)
+        {
+            if (Session.IsLocal && (_previousSeat != Session.Seat || _previousView is null)) _privacyCurtain = true;
+            if (_previousRevision != view.Revision || _previousSeat != Session.Seat)
+            {
+                _selectedCard = null; _selectedSquare = null; _promotionTo = null; _choosingColor = false;
+            }
+            if (view.Phase != "finished") _dismissResult = false;
+            _previousRevision = view.Revision;
+        }
+        else { _privacyCurtain = false; _selectedCard = null; _selectedSquare = null; _dismissResult = false; }
+        _previousSeat = Session.Seat; _previousView = Session.View;
+        StateHasChanged();
+    });
+    private Task JoinRoom() => Session.JoinRoom(_roomInput.Trim());
+    private bool IsMyTurn => Session.Connected && Session.View is { } view && view.CurrentPlayer == Session.Seat && view.Phase != "finished";
+    private bool CanMove => IsMyTurn && Session.View!.Phase == "move" && !Session.Busy;
+    private bool CanPlayCard(UnoCard card) => Session.View is { } v && (card.Color == CardColor.Wild || card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == v.ActiveColor || (card.Kind == CardKind.Number && v.TopCard.Kind == CardKind.Number ? card.Number == v.TopCard.Number : card.Kind != CardKind.Number && card.Kind == v.TopCard.Kind));
+    private bool HasPlayableCard => Session.View?.Hand.Any(CanPlayCard) == true;
+    private bool IsDestination(int square) => _selectedSquare is { } from && CanMove && Session.View!.LegalMoves.Any(m => m.From == from && m.To == square);
+    private string PlayerName(int seat, bool mine) => Session.IsLocal ? $"Player {seat + 1}" : mine ? "You" : "Your opponent";
+    private string TurnTitle => !Session.Connected ? "Disconnected" : Session.View switch { { Phase: "finished" } => "Game over", { Phase: "move" } => IsMyTurn ? "Make a move" : "Opponent’s turn", _ => IsMyTurn ? "Play a card" : "Opponent’s turn" };
+    private string TurnInstruction => !Session.Connected ? "Leave this game and create a new room to reconnect." : Session.View is not { } v ? "" : v.Phase == "finished" ? v.Result ?? "The game has ended." : !IsMyTurn ? "Waiting for your opponent." : v.Phase == "move" ? "Select a piece, then a highlighted square. Giving check ends your move sequence." : $"Match {v.ActiveColor.ToString().ToLowerInvariant()} or {MatchLabel(v.TopCard)}, or play a wild card.";
+    private static string MatchLabel(UnoCard card) => card.Kind == CardKind.Number ? card.Number.ToString() : card.Kind switch { CardKind.Reverse => "reverse", CardKind.Skip => "skip", CardKind.DrawTwo => "+2", CardKind.WildDrawFour => "+4", _ => "the last symbol" };
+    private static string CardName(UnoCard card) => card.Kind switch { CardKind.Number => $"{card.Color} {card.Number}", CardKind.Wild => "Wild", CardKind.WildDrawFour => "Wild draw 4", CardKind.DrawTwo => $"{card.Color} draw 2", _ => $"{card.Color} {card.Kind.ToString().ToLowerInvariant()}" };
+    private static string CardCaption(UnoCard card) => card.Kind switch { CardKind.Number => $"{card.Number} move{(card.Number == 1 ? "" : "s")}", CardKind.Reverse => "Reverse", CardKind.Skip => "Skip", CardKind.DrawTwo => "Draw two", CardKind.WildDrawFour => "Draw four", _ => "Wild" };
+    private static string CardEffect(UnoCard card) => card.Kind switch { CardKind.Number => card.Number == 0 ? "Play this card and pass the turn." : $"Take {card.Number} chess move{(card.Number == 1 ? "" : "s")}.", CardKind.Reverse => "Swap armies, then take 1 chess move.", CardKind.Skip => "Take 1 chess move. Your opponent skips their turn.", CardKind.DrawTwo => "Your opponent draws 2. Take 1 chess move.", CardKind.WildDrawFour => "Choose a color. Opponent draws 4. Take 1 move.", _ => "Choose a color, then take 1 chess move." };
+    private static string SquareLabel(int square, Piece? piece, bool legal) => $"{(char)('a' + square % 8)}{8 - square / 8}, {(piece is null ? "empty" : $"{piece.Color} {piece.Kind}")}{(legal ? ", legal destination" : "")}";
+    private void SelectCard(UnoCard card) { if (IsMyTurn && CanPlayCard(card)) _selectedCard = _selectedCard?.Id == card.Id ? null : card; }
+    private async Task PlaySelected() { if (_selectedCard is null) return; if (_selectedCard.Kind is CardKind.Wild or CardKind.WildDrawFour) _choosingColor = true; else await PlayCard(_selectedCard.Color); }
+    private async Task PlayCard(CardColor color) { if (_selectedCard is not { } card) return; _choosingColor = false; await Session.Submit(new GameAction { Kind = "play", CardId = card.Id, ChosenColor = color }); }
+    private Task DrawCard() => Session.Submit(new GameAction { Kind = "draw" });
+    private async Task SelectSquare(int square)
+    {
+        if (!CanMove || _privacyCurtain) return;
+        var view = Session.View!;
+        if (_selectedSquare is { } from && view.LegalMoves.Any(m => m.From == from && m.To == square))
+        {
+            if (view.Board[from]?.Kind == PieceKind.Pawn && square / 8 is 0 or 7) { _promotionTo = square; return; }
+            await Session.Submit(new GameAction { Kind = "move", From = from, To = square });
+            return;
+        }
+        _selectedSquare = view.Board[square]?.Color == view.PlayerColors[Session.Seat] && _selectedSquare != square ? square : null;
+    }
+    private async Task Promote(PieceKind kind) { if (_selectedSquare is not { } from || _promotionTo is not { } to) return; _promotionTo = null; await Session.Submit(new GameAction { Kind = "move", From = from, To = to, Promotion = kind }); }
+    private async Task Leave() { _confirmLeave = false; await Session.Leave(); }
+    private async Task Rematch() { _dismissResult = false; _previousSeat = -1; await Session.RequestRematch(); }
+    private static UnoCard DemoCard(CardColor color, CardKind kind, int number = 0) => new() { Color = color, Kind = kind, Number = number };
+    private static Piece MakePiece(PieceColor color, PieceKind kind) => new() { Color = color, Kind = kind };
+    private static Piece? DemoPiece(int square)
+    {
+        var backRank = new[] { PieceKind.Rook, PieceKind.Knight, PieceKind.Bishop, PieceKind.Queen, PieceKind.King, PieceKind.Bishop, PieceKind.Knight, PieceKind.Rook };
+        if (square is >= 0 and < 8) return MakePiece(PieceColor.Black, backRank[square]);
+        if (square is >= 8 and < 16) return MakePiece(PieceColor.Black, PieceKind.Pawn);
+        if (square is >= 48 and < 56) return MakePiece(PieceColor.White, PieceKind.Pawn);
+        if (square is >= 56 and < 64) return MakePiece(PieceColor.White, backRank[square - 56]);
+        return null;
+    }
+}

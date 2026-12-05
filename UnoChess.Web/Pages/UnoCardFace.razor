@@ -1,0 +1,19 @@
+@using UnoChess.Core
+<div class="uno-face card-@Card.Color.ToString().ToLowerInvariant() @(Back ? "card-back" : "")" aria-hidden="true">
+    @if (Back)
+    {
+        <span class="card-back-word">uno<br /><i>chess</i></span>
+    }
+    else
+    {
+        <span class="card-corner">@Symbol</span>
+        <span class="card-oval"></span>
+        <span class="card-symbol">@Symbol</span>
+        <span class="card-corner card-corner-bottom">@Symbol</span>
+    }
+</div>
+@code {
+    [Parameter, EditorRequired] public UnoCard Card { get; set; } = default!;
+    [Parameter] public bool Back { get; set; }
+    private string Symbol => Card.Kind switch { CardKind.Number => Card.Number.ToString(), CardKind.Reverse => "⇄", CardKind.Skip => "⊘", CardKind.DrawTwo => "+2", CardKind.WildDrawFour => "+4", _ => "✦" };
+}

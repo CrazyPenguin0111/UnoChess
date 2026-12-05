@@ -1,0 +1,215 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
+using UnoChess.Core;
+using UnoChess.Web.Services;
+
+var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
+int passed = 0;
+void Check(bool condition, string name) { if (!condition) throw new Exception(name); Console.WriteLine($"PASS {name}"); passed++; }
+var hostRuntime = new FakeRuntime();
+var guestRuntime = new FakeRuntime();
+await using var host = new GameSession(hostRuntime, new FakeNavigation());
+await using var guest = new GameSession(guestRuntime, new FakeNavigation());
+await host.CreateRoom();
+Check(host.IsHost && host.RoomCode == "ABCDEFGH" && host.View is null, "Host waits for guest before exposing playable match");
+await guest.JoinRoom("abcd-efgh");
+Check(!guest.IsHost && guest.Seat == 1 && guest.RoomCode == "ABCDEFGH", "Guest normalizes code and receives fixed seat");
+await guest.OnConnected();
+await host.OnConnected();
+var firstSnapshot = hostRuntime.Module.Sent.Last();
+await guest.OnMessage(firstSnapshot);
+Check(host.View!.Hand.Count == 5 && guest.View!.Hand.Count == 5, "JSON state roundtrip deals five cards to each browser");
+Check(!host.View.Hand.Select(c => c.Id).Intersect(guest.View!.Hand.Select(c => c.Id)).Any(), "Guest receives its own hand, with no host cards");
+Check(!firstSnapshot.Contains("drawPile", StringComparison.OrdinalIgnoreCase), "Snapshot does not contain draw pile");
+var gameId = JsonDocument.Parse(firstSnapshot).RootElement.GetProperty("gameId").GetString();
+var revision = host.View.Revision;
+await host.OnMessage(JsonSerializer.Serialize(new { type = "action", version = 1, gameId, revision, action = new GameAction { Kind = "draw" } }, options));
+Check(host.View.Revision == revision, "Guest cannot act during host turn");
+Check(JsonDocument.Parse(hostRuntime.Module.Sent.Last()).RootElement.GetProperty("error").GetString() == "Wait for your turn.", "Rejected guest action returns a clear error");
+var messageCount = hostRuntime.Module.Sent.Count;
+await host.OnMessage(JsonSerializer.Serialize(new { type = "action", version = 1, gameId = "wrong", revision, action = new GameAction { Kind = "draw" } }, options));
+Check(messageCount == hostRuntime.Module.Sent.Count, "Actions for another game are ignored");
+await host.OnMessage("not-json");
+Check(host.View.Revision == revision, "Malformed JSON cannot alter game");
+var playable = host.View.Hand.FirstOrDefault(c => Match(c, host.View));
+await host.Submit(playable is null ? new GameAction { Kind = "draw" } : new GameAction { Kind = "play", CardId = playable.Id });
+Check(host.View.Revision == revision + 1, "Host validates and applies one action");
+await guest.OnMessage(hostRuntime.Module.Sent.Last());
+Check(guest.View!.Revision == host.View.Revision && guest.View.HandCounts.SequenceEqual(host.View.HandCounts), "Guest synchronizes after host action");
+await guest.OnMessage(firstSnapshot);
+Check(guest.View.Revision == host.View.Revision, "Old snapshots do not rewind guest state");
+await host.OnMessage(JsonSerializer.Serialize(new { type = "action", version = 1, gameId, revision, action = new GameAction { Kind = "draw" } }, options));
+Check(JsonDocument.Parse(hostRuntime.Module.Sent.Last()).RootElement.GetProperty("error").GetString()!.Contains("position changed"), "Stale action revisions are rejected");
+await guest.OnNetworkError("This room already has two players.");
+await guest.OnDisconnected();
+Check(guest.Error == "This room already has two players." && !guest.Connected, "Disconnect preserves room-full explanation");
+var before = host.View.Revision;
+await host.OnDisconnected();
+await host.Submit(new GameAction { Kind = "draw" });
+Check(host.View.Revision == before, "Disconnected matches cannot advance");
+await host.StartLocal();
+Check(host.IsLocal && host.Connected && host.View!.Hand.Count == 5, "Pass-and-play starts without signaling");
+await host.Leave();
+Check(host.View is null && !host.HasRoom && !host.Connected, "Leaving clears room and private game state");
+var delayedRuntime = new FakeRuntime();
+delayedRuntime.Module.DelayCreate = true;
+await using var delayed = new GameSession(delayedRuntime, new FakeNavigation());
+var creating = delayed.CreateRoom();
+Check(!creating.IsCompleted && delayed.Busy, "Creation remains busy while signaling is pending");
+await delayed.Leave();
+await creating;
+Check(!delayed.Busy && !delayed.HasRoom && delayed.Error is null, "Cancelled creation cannot resurrect a left room");
+
+// Exercise two independent browser services using only their public actions and
+// the exact serialized messages produced by the bridge. Seeding the engine is
+// the sole test injection; all cards, chess moves, wins and rematches are real.
+var matchHostRuntime = new FakeRuntime();
+var matchGuestRuntime = new FakeRuntime();
+await using var matchHost = new GameSession(matchHostRuntime, new FakeNavigation());
+await using var matchGuest = new GameSession(matchGuestRuntime, new FakeNavigation());
+await matchHost.CreateRoom();
+typeof(GameSession).GetField("game", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+    .SetValue(matchHost, new UnoGame(42));
+await matchGuest.JoinRoom(matchHost.RoomCode);
+await matchGuest.OnConnected();
+await matchHost.OnConnected();
+int hostRead = 0, guestRead = 0;
+async Task Relay()
+{
+    var messages = 0;
+    while (hostRead < matchHostRuntime.Module.Sent.Count || guestRead < matchGuestRuntime.Module.Sent.Count)
+    {
+        if (++messages > 100) throw new Exception("Message relay entered a loop.");
+        if (hostRead < matchHostRuntime.Module.Sent.Count)
+            await matchGuest.OnMessage(matchHostRuntime.Module.Sent[hostRead++]);
+        if (guestRead < matchGuestRuntime.Module.Sent.Count)
+            await matchHost.OnMessage(matchGuestRuntime.Module.Sent[guestRead++]);
+    }
+}
+await Relay();
+var originalGameId = MessageGameId(matchHostRuntime.Module.Sent.Last());
+var unchangedHost = JsonSerializer.Serialize(matchHost.View, options);
+var unchangedGuest = JsonSerializer.Serialize(matchGuest.View, options);
+var untouchedMessageCounts = (matchHostRuntime.Module.Sent.Count, matchGuestRuntime.Module.Sent.Count);
+foreach (var payload in new[]
+{
+    "not-json", "[]", "null", "{\"type\":42}", new string('x', 65537),
+    JsonSerializer.Serialize(new { version = 2, type = "action", gameId = originalGameId, action = new GameAction { Kind = "draw" } }, options),
+    JsonSerializer.Serialize(new { version = 1, type = "unknown", gameId = originalGameId }, options),
+    $"{{\"type\":\"action\",\"gameId\":\"{originalGameId}\",\"action\":{{\"kind\":\"play\",\"chosenColor\":\"not-a-color\"}}}}"
+})
+{
+    await matchHost.OnMessage(payload);
+    await matchGuest.OnMessage(payload);
+}
+Check(JsonSerializer.Serialize(matchHost.View, options) == unchangedHost && JsonSerializer.Serialize(matchGuest.View, options) == unchangedGuest,
+    "Malformed, oversized and unsupported protocol payloads preserve both browser states");
+Check((matchHostRuntime.Module.Sent.Count, matchGuestRuntime.Module.Sent.Count) == untouchedMessageCounts,
+    "Ignored protocol payloads cannot generate response loops");
+
+var actions = 0;
+var guestActions = 0;
+var guestChessMoves = 0;
+var hostChessMoves = 0;
+var everyStateSynchronized = true;
+var guestWaitedForAcknowledgement = true;
+while (matchHost.View!.Phase != "finished" && actions++ < 1000)
+{
+    var actor = matchHost.View.CurrentPlayer == 0 ? matchHost : matchGuest;
+    var view = actor.View!;
+    GameAction nextAction;
+    if (view.Phase == "card")
+    {
+        var card = view.Hand.FirstOrDefault(c => Match(c, view));
+        nextAction = card is null ? new GameAction { Kind = "draw" } : new GameAction { Kind = "play", CardId = card.Id, ChosenColor = CardColor.Red };
+    }
+    else
+    {
+        var move = view.LegalMoves.First();
+        nextAction = new GameAction { Kind = "move", From = move.From, To = move.To, Promotion = move.Promotion };
+        if (actor.IsHost) hostChessMoves++; else guestChessMoves++;
+    }
+    var previousRevision = matchHost.View.Revision;
+    await actor.Submit(nextAction);
+    if (!actor.IsHost)
+    {
+        guestActions++;
+        guestWaitedForAcknowledgement &= actor.Busy && matchHost.View.Revision == previousRevision;
+    }
+    await Relay();
+    if (actor.Error is not null) throw new Exception($"Legal action {actions} failed: {actor.Error}");
+    everyStateSynchronized &= matchHost.View.Revision == previousRevision + 1 &&
+        matchGuest.View!.Revision == matchHost.View.Revision && !matchGuest.Busy &&
+        matchGuest.View.CurrentPlayer == matchHost.View.CurrentPlayer &&
+        matchGuest.View.Phase == matchHost.View.Phase &&
+        matchGuest.View.HandCounts.SequenceEqual(matchHost.View.HandCounts) &&
+        JsonSerializer.Serialize(matchGuest.View.Board, options) == JsonSerializer.Serialize(matchHost.View.Board, options);
+}
+Check(guestActions > 0 && guestChessMoves > 0 && hostChessMoves > 0, "Both browser services play legal cards and chess moves through the actual game engine");
+Check(guestWaitedForAcknowledgement, "Guest commands wait for host validation instead of advancing the board locally");
+Check(everyStateSynchronized, "Every accepted action advances one revision and synchronizes board, phase, turn and hand counts");
+Check(actions <= 1000 && matchHost.View!.Phase == "finished" && matchHost.View.Winner is not null,
+    $"A complete deterministic two-browser match reaches a win within the action bound ({actions} actions)");
+Check(matchGuest.View!.Phase == "finished" && matchGuest.View.Winner == matchHost.View!.Winner && matchGuest.View.Result == matchHost.View.Result,
+    "Winner and final result synchronize to the guest");
+
+var finishedRevision = matchHost.View!.Revision;
+await matchGuest.RequestRematch();
+await Relay();
+Check(matchHost.View.Phase == "finished" && matchGuest.View.Phase == "finished" && matchHost.View.Revision == finishedRevision &&
+    MessageGameId(matchGuestRuntime.Module.Sent.Last()) == originalGameId,
+    "One player's rematch request cannot reset the completed game");
+await matchHost.RequestRematch();
+await Relay();
+var rematchGameId = MessageGameId(matchHostRuntime.Module.Sent.Last());
+Check(rematchGameId != originalGameId && matchHost.View.Phase == "card" && matchGuest.View.Phase == "card" &&
+    matchHost.View.Revision == 0 && matchGuest.View.Revision == 0 && matchHost.View.Winner is null && matchGuest.View.Winner is null,
+    "Both rematch requests create a fresh synchronized game with a new identity");
+Check(matchHost.View.Hand.Count == 5 && matchGuest.View.Hand.Count == 5 &&
+    matchHost.View.HandCounts.SequenceEqual(new[] { 5, 5 }) && matchGuest.View.HandCounts.SequenceEqual(new[] { 5, 5 }) &&
+    !matchHost.View.Hand.Select(c => c.Id).Intersect(matchGuest.View.Hand.Select(c => c.Id)).Any(),
+    "Rematch deals five private, distinct cards to each player");
+var rematchSnapshot = JsonSerializer.Serialize(matchHost.View, options);
+await matchHost.OnMessage(JsonSerializer.Serialize(new { version = 1, type = "action", gameId = originalGameId, revision = 0, action = new GameAction { Kind = "draw" } }, options));
+Check(JsonSerializer.Serialize(matchHost.View, options) == rematchSnapshot, "A delayed command from the previous game cannot change the rematch");
+Console.WriteLine($"{passed} session checks passed.");
+
+static bool Match(UnoCard card, GameView view) => card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == view.ActiveColor || (card.Kind == CardKind.Number && view.TopCard.Kind == CardKind.Number && card.Number == view.TopCard.Number) || (card.Kind != CardKind.Number && card.Kind == view.TopCard.Kind);
+static string MessageGameId(string json)
+{
+    using var document = JsonDocument.Parse(json);
+    return document.RootElement.GetProperty("gameId").GetString()!;
+}
+sealed class FakeNavigation : NavigationManager
+{
+    public FakeNavigation() => Initialize("https://example.test/UnoChess/", "https://example.test/UnoChess/");
+    protected override void NavigateToCore(string uri, bool forceLoad) { }
+}
+sealed class FakeRuntime : IJSRuntime
+{
+    public FakeModule Module { get; } = new();
+    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => new((TValue)(object)Module);
+    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken token, object?[]? args) => InvokeAsync<TValue>(identifier, args);
+}
+sealed class FakeModule : IJSObjectReference
+{
+    public List<string> Sent { get; } = [];
+    public bool DelayCreate { get; set; }
+    private TaskCompletionSource<string>? pending;
+    public async ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
+    {
+        if (identifier == "create")
+        {
+            if (DelayCreate) { pending = new(); return (TValue)(object)await pending.Task; }
+            return (TValue)(object)"ABCDEFGH";
+        }
+        if (identifier == "join") return (TValue)(object)(args![1] as string)!;
+        if (identifier == "send") Sent.Add((string)args![0]!);
+        if (identifier == "close") pending?.TrySetException(new JSException("Connection cancelled."));
+        return default!;
+    }
+    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken token, object?[]? args) => InvokeAsync<TValue>(identifier, args);
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

@@ -1,0 +1,86 @@
+name: Build, test, and deploy Uno Chess
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Install Node.js for transport tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run rule tests
+        run: dotnet run --project UnoChess.Tests -c Release
+
+      - name: Run session tests
+        run: dotnet run --project UnoChess.SessionTests -c Release
+
+      - name: Run transport tests
+        run: node scripts/rooms.test.mjs
+
+      - name: Publish WebAssembly site
+        run: dotnet publish UnoChess.Web -c Release -o publish -p:WasmBuildNative=false
+
+      - name: Set GitHub Pages base path
+        env:
+          REPOSITORY_NAME: ${{ github.event.repository.name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          index = Path("publish/wwwroot/index.html")
+          repository = os.environ["REPOSITORY_NAME"]
+          base = "/" if repository.endswith(".github.io") else f"/{repository}/"
+          html = index.read_text()
+          if '<base href="/"' not in html:
+              raise SystemExit('Expected <base href="/"> in the published index.html')
+          index.write_text(html.replace('<base href="/"', f'<base href="{base}"', 1))
+          Path("publish/wwwroot/.nojekyll").touch()
+          PY
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: publish/wwwroot
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
