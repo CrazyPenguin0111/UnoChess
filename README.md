@@ -107,4 +107,6 @@ The default connection uses the public PeerJS signaling service. Service outages
 - `scripts/rooms.test.mjs` — JavaScript tests for the PeerJS connection lifecycle.
 - `.github/workflows/deploy.yml` — test, publish, and GitHub Pages deployment.
 
+The chess piece artwork is by [Cburnett](https://commons.wikimedia.org/wiki/User:Cburnett), used under the 3-clause BSD license. [Asset sources and license](UnoChess.Web/wwwroot/pieces/cburnett/README.md).
+
 Uno Chess is an independent fan-made game and is not affiliated with the UNO brand or its owner.
