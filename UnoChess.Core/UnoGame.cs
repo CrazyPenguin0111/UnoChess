@@ -110,12 +110,6 @@ public sealed class UnoGame
         {
             (_playerColors[0], _playerColors[1]) = (_playerColors[1], _playerColors[0]);
             AddLog("Reverse! Players swap White and Black; the board rotates.");
-            // The king that was checked now belongs to the other player, who must get a response.
-            if (_position.InCheck(_playerColors[1 - _currentPlayer]))
-            {
-                EndTurn();
-                return Ok();
-            }
         }
         if (card.Kind is CardKind.DrawTwo or CardKind.WildDrawFour)
         {
@@ -182,12 +176,17 @@ public sealed class UnoGame
         _lastMove = move.Copy();
         _movesRemaining--;
         AddLog($"{color}: {Square(move.From)} → {Square(move.To)}{(wasPromotion ? $" = {move.Promotion}" : "")}.");
-        if (_position.InCheck(_playerColors[1 - _currentPlayer]))
+        var opponentColor = _playerColors[1 - _currentPlayer];
+        if (_position.InCheck(opponentColor))
         {
-            AddLog("Check! The other player gets a response; remaining moves and skip are waived.");
-            EndTurn();
+            if (_position.LegalMoves(opponentColor).Count == 0)
+            {
+                Finish(_currentPlayer, $"Player {_currentPlayer + 1} wins by checkmate!");
+                return Ok();
+            }
+            AddLog($"{opponentColor} is in check.");
         }
-        else if (_movesRemaining == 0) EndTurn();
+        if (_movesRemaining == 0) EndTurn();
         else if (_position.LegalMoves(color).Count == 0)
         {
             // In a multi-move turn a side can exhaust its mobility before its budget.
@@ -206,7 +205,7 @@ public sealed class UnoGame
     private void EndTurn()
     {
         var opponent = 1 - _currentPlayer;
-        if (_skipOpponent && !_position.InCheck(_playerColors[opponent]))
+        if (_skipOpponent)
             AddLog($"Player {opponent + 1} is skipped. Player {_currentPlayer + 1} plays again.");
         else _currentPlayer = opponent;
         _skipOpponent = false;

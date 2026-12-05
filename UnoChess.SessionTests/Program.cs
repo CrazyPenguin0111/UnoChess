@@ -339,6 +339,132 @@ await StackAction(stackHost, new GameAction { Kind = "play", CardId = hostNumber
 Check(stackHost.View.PendingDrawCount == 0 && stackGuest.View.PendingDrawCount == 0 && stackHost.View.CurrentPlayer == 0 &&
     stackHost.View.Phase == "move" && stackHost.View.MovesRemaining == hostNumber.Number && stackGuest.View.TopCard.Id == hostNumber.Id,
     "After accepting a penalty the recipient can play a normal card and receive its chess moves");
+
+// Use a real deal so each player's move budget comes from their own card.
+UnoGame? sequenceGame = null;
+UnoCard? hostThree = null, guestTwo = null;
+for (var seed = 0; seed < 10000 && sequenceGame is null; seed++)
+{
+    var candidate = new UnoGame(seed);
+    var candidateHost = candidate.ViewFor(0);
+    var three = candidateHost.Hand.FirstOrDefault(c => c.Kind == CardKind.Number && c.Number == 3 && Match(c, candidateHost));
+    var two = three is null ? null : candidate.ViewFor(1).Hand.FirstOrDefault(c =>
+        c.Kind == CardKind.Number && c.Number == 2 && c.Color == three.Color);
+    if (three is null || two is null) continue;
+    sequenceGame = candidate; hostThree = three; guestTwo = two;
+}
+if (sequenceGame is null) throw new Exception("Could not find the deterministic number-3/number-2 test deal.");
+var sequenceHostRuntime = new FakeRuntime();
+var sequenceGuestRuntime = new FakeRuntime();
+await using var sequenceHost = new GameSession(sequenceHostRuntime, new FakeNavigation());
+await using var sequenceGuest = new GameSession(sequenceGuestRuntime, new FakeNavigation());
+await sequenceHost.CreateRoom();
+typeof(GameSession).GetField("game", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+    .SetValue(sequenceHost, sequenceGame);
+await sequenceGuest.JoinRoom(sequenceHost.RoomCode);
+await sequenceGuest.OnConnected();
+await sequenceHost.OnConnected();
+int sequenceHostRead = 0, sequenceGuestRead = 0;
+async Task RelaySequence()
+{
+    var messages = 0;
+    while (sequenceHostRead < sequenceHostRuntime.Module.Sent.Count || sequenceGuestRead < sequenceGuestRuntime.Module.Sent.Count)
+    {
+        if (++messages > 100) throw new Exception("Move sequence relay entered a loop.");
+        if (sequenceHostRead < sequenceHostRuntime.Module.Sent.Count)
+            await sequenceGuest.OnMessage(sequenceHostRuntime.Module.Sent[sequenceHostRead++]);
+        if (sequenceGuestRead < sequenceGuestRuntime.Module.Sent.Count)
+            await sequenceHost.OnMessage(sequenceGuestRuntime.Module.Sent[sequenceGuestRead++]);
+    }
+}
+async Task SequenceAction(GameSession actor, GameAction action)
+{
+    await actor.Submit(action);
+    await RelaySequence();
+    if (actor.Error is not null) throw new Exception($"Move sequence action failed: {actor.Error}");
+}
+async Task CheckSequence(int player, string phase, int moves, string step)
+{
+    var hostView = sequenceHost.View!;
+    var guestView = sequenceGuest.View!;
+    var waiting = player == 0 ? sequenceGuest : sequenceHost;
+    var acting = player == 0 ? sequenceHost : sequenceGuest;
+    Check(hostView.CurrentPlayer == player && guestView.CurrentPlayer == player &&
+        hostView.Phase == phase && guestView.Phase == phase &&
+        hostView.MovesRemaining == moves && guestView.MovesRemaining == moves &&
+        hostView.Revision == guestView.Revision && hostView.HandCounts.SequenceEqual(guestView.HandCounts) &&
+        JsonSerializer.Serialize(hostView.Board, options) == JsonSerializer.Serialize(guestView.Board, options),
+        $"{step}: both browsers agree on the active player's {moves} remaining moves");
+    Check(waiting.View!.LegalMoves.Count == 0 && (phase != "move" || acting.View!.LegalMoves.Count > 0),
+        $"{step}: only the active player receives legal chess moves");
+    var savedHost = JsonSerializer.Serialize(hostView, options);
+    var savedGuest = JsonSerializer.Serialize(guestView, options);
+    var savedCounts = (sequenceHostRuntime.Module.Sent.Count, sequenceGuestRuntime.Module.Sent.Count);
+    foreach (var action in new[]
+    {
+        new GameAction { Kind = "play", CardId = waiting.View.Hand[0].Id },
+        new GameAction { Kind = "draw" },
+        new GameAction { Kind = "move", From = player == 0 ? 8 : 48, To = player == 0 ? 16 : 40 }
+    })
+    {
+        await waiting.Submit(action);
+        await RelaySequence();
+        if (waiting.Error != "Wait for your turn." || waiting.Busy ||
+            JsonSerializer.Serialize(sequenceHost.View, options) != savedHost ||
+            JsonSerializer.Serialize(sequenceGuest.View, options) != savedGuest ||
+            (sequenceHostRuntime.Module.Sent.Count, sequenceGuestRuntime.Module.Sent.Count) != savedCounts)
+            throw new Exception($"{step}: waiting player changed state or sent an out-of-turn {action.Kind} action.");
+    }
+    Check(true, $"{step}: waiting player's play, draw and move preserve both states, budgets and hands");
+}
+await RelaySequence();
+await CheckSequence(0, "card", 0, "Initial card turn");
+await SequenceAction(sequenceHost, new GameAction { Kind = "play", CardId = hostThree!.Id });
+await CheckSequence(0, "move", 3, "Host plays number 3");
+var sequenceSavedHost = JsonSerializer.Serialize(sequenceHost.View, options);
+var sequenceSavedGuest = JsonSerializer.Serialize(sequenceGuest.View, options);
+foreach (var action in new[]
+{
+    new GameAction { Kind = "play", CardId = guestTwo!.Id },
+    new GameAction { Kind = "draw" },
+    new GameAction { Kind = "move", From = 8, To = 16 },
+    new GameAction { Kind = "move", From = 48, To = 40 }
+})
+{
+    await sequenceHost.OnMessage(JsonSerializer.Serialize(new
+    {
+        version = 1, type = "action", gameId = MessageGameId(sequenceHostRuntime.Module.Sent.Last()),
+        revision = sequenceHost.View!.Revision, action
+    }, options));
+    await RelaySequence();
+    Check(sequenceGuest.Error == "Wait for your turn." && !sequenceGuest.Busy &&
+        JsonSerializer.Serialize(sequenceHost.View, options) == sequenceSavedHost &&
+        JsonSerializer.Serialize(sequenceGuest.View, options) == sequenceSavedGuest,
+        $"Host rejects out-of-turn guest wire {action.Kind} ({action.From}-{action.To}) without changing either state");
+}
+for (var move = 0; move < 3; move++)
+{
+    await SequenceAction(sequenceHost, new GameAction { Kind = "move", From = 48 + move, To = 40 + move });
+    await CheckSequence(move < 2 ? 0 : 1, move < 2 ? "move" : "card", 2 - move, $"Host chess move {move + 1}");
+}
+var beforeGuestCardHost = JsonSerializer.Serialize(sequenceHost.View, options);
+var beforeGuestCardGuest = JsonSerializer.Serialize(sequenceGuest.View, options);
+await sequenceGuest.Submit(new GameAction { Kind = "move", From = 8, To = 16 });
+await RelaySequence();
+Check(sequenceGuest.Error is not null && !sequenceGuest.Busy &&
+    JsonSerializer.Serialize(sequenceHost.View, options) == beforeGuestCardHost &&
+    JsonSerializer.Serialize(sequenceGuest.View, options) == beforeGuestCardGuest,
+    "Guest cannot inherit the host's moves or move before playing its own card");
+await SequenceAction(sequenceGuest, new GameAction { Kind = "play", CardId = guestTwo!.Id });
+await CheckSequence(1, "move", 2, "Guest plays its own number 2");
+Check(sequenceHost.View!.Hand.Count == 4 && sequenceGuest.View!.Hand.Count == 4 &&
+    sequenceHost.View.TopCard.Id == guestTwo.Id && sequenceGuest.View.TopCard.Id == guestTwo.Id,
+    "Each player's hand loses exactly its own played card during the number-3/number-2 exchange");
+for (var move = 0; move < 2; move++)
+{
+    await SequenceAction(sequenceGuest, new GameAction { Kind = "move", From = 8 + move, To = 16 + move });
+    await CheckSequence(move == 0 ? 1 : 0, move == 0 ? "move" : "card", 1 - move, $"Guest chess move {move + 1}");
+}
 Console.WriteLine($"{passed} session checks passed.");
 
 static bool Match(UnoCard card, GameView view) =>

@@ -182,22 +182,60 @@ var tests = new (string Name, Action Run)[]
         Equal("card", game.ViewFor(0).Phase);
         Equal(0, game.ViewFor(0).MovesRemaining);
     }),
-    ("Giving check ends the move sequence and overrides Skip", () =>
+    ("A checking number card keeps every move exclusive to its player before the opponent's fresh budget", () =>
     {
-        var game = GameInMovePhase("7k/8/8/8/8/8/R7/K7 w - - 0 1", moves: 5, skip: true);
+        var three = Card(CardColor.Red, 3);
+        var two = Card(CardColor.Red, 2);
+        var hostBackup = Card(CardColor.Blue, 1);
+        var game = Game([three, hostBackup], fen: "7k/8/8/8/8/8/R7/K7 w - - 0 1",
+            opponentHand: [two, Card(CardColor.Green, 1)]);
+        Accepted(game, 0, Play(three));
         Accepted(game, 0, MoveAction("a2", "h2"));
-        var view = game.ViewFor(1);
-        Equal(1, view.CurrentPlayer);
-        Equal("card", view.Phase);
-        Equal(0, view.MovesRemaining);
-        True(view.InCheck);
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("move", game.ViewFor(0).Phase);
+        Equal(2, game.ViewFor(0).MovesRemaining);
+        Equal(2, game.ViewFor(1).MovesRemaining);
+        True(game.ViewFor(0).LegalMoves.Count > 0);
+        Equal(0, game.ViewFor(1).LegalMoves.Count);
+        RejectedWithoutMutation(game, 1, Play(two));
+        RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
+        RejectedWithoutMutation(game, 1, MoveAction("h8", "g8"));
+        RejectedWithoutMutation(game, 0, MoveAction("h8", "g8"));
+        Accepted(game, 0, MoveAction("h2", "h3"));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal(1, game.ViewFor(0).MovesRemaining);
+        RejectedWithoutMutation(game, 1, MoveAction("h8", "g8"));
+        Accepted(game, 0, MoveAction("h3", "h4"));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("card", game.ViewFor(1).Phase);
+        Equal(0, game.ViewFor(1).MovesRemaining);
+        True(game.ViewFor(1).InCheck);
+        RejectedWithoutMutation(game, 1, MoveAction("h8", "g8"));
+        Accepted(game, 1, Play(two));
+        Equal(2, game.ViewFor(1).MovesRemaining);
+        Equal(0, game.ViewFor(0).LegalMoves.Count);
+        RejectedWithoutMutation(game, 0, Play(hostBackup));
+        RejectedWithoutMutation(game, 0, new GameAction { Kind = "draw" });
+        RejectedWithoutMutation(game, 0, MoveAction("h4", "h5"));
+        Accepted(game, 1, MoveAction("h8", "g8"));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal(1, game.ViewFor(1).MovesRemaining);
+        RejectedWithoutMutation(game, 0, MoveAction("h4", "h5"));
+        Accepted(game, 1, MoveAction("g8", "f8"));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("card", game.ViewFor(0).Phase);
+        Equal(0, game.ViewFor(0).MovesRemaining);
     }),
-    ("A checkmating move wins immediately", () =>
+    ("Checkmate wins on the first of five moves without handing the turn to the opponent", () =>
     {
-        var game = GameInMovePhase("7k/5Q2/5K2/8/8/8/8/8 w - - 0 1", moves: 4);
+        var game = GameInMovePhase("7k/5Q2/5K2/8/8/8/8/8 w - - 0 1", moves: 5, skip: true);
         Accepted(game, 0, MoveAction("f7", "g7"));
         Equal<int?>(0, game.ViewFor(0).Winner);
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal(0, game.ViewFor(0).MovesRemaining);
+        Equal("finished", game.ViewFor(0).Phase);
         True(game.ViewFor(0).Result?.Contains("checkmate", StringComparison.OrdinalIgnoreCase) == true);
+        RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
     }),
     ("Stalemate ends the game as a draw", () =>
     {
@@ -221,16 +259,23 @@ var tests = new (string Name, Action Run)[]
         Accepted(game, 0, MoveAction("e7", "e6"));
         Equal(1, game.ViewFor(0).CurrentPlayer);
     }),
-    ("Reverse hands a checked army to its new owner immediately", () =>
+    ("Reverse retains its move even when swapping a checked army to the opponent", () =>
     {
         var reverse = Card(CardColor.Red, CardKind.Reverse);
         var game = Game([reverse, Card(CardColor.Blue, 1)], fen: "k3r3/8/8/8/8/8/8/4K3 w - - 0 1");
         Accepted(game, 0, Play(reverse));
         var view = game.ViewFor(1);
-        Equal(1, view.CurrentPlayer);
+        Equal(0, view.CurrentPlayer);
         Equal(PieceColor.White, view.PlayerColors[1]);
-        Equal("card", view.Phase);
-        True(view.InCheck);
+        Equal(PieceColor.Black, view.PlayerColors[0]);
+        Equal("move", view.Phase);
+        Equal(1, view.MovesRemaining);
+        Equal(0, view.LegalMoves.Count);
+        RejectedWithoutMutation(game, 1, MoveAction("e1", "d1"));
+        Accepted(game, 0, MoveAction("e8", "e7"));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("card", game.ViewFor(1).Phase);
+        True(game.ViewFor(1).InCheck);
     }),
     ("Skip gives the same player the next card turn", () =>
     {
@@ -240,6 +285,22 @@ var tests = new (string Name, Action Run)[]
         Accepted(game, 0, MoveAction("e2", "e3"));
         Equal(0, game.ViewFor(0).CurrentPlayer);
         Equal("card", game.ViewFor(0).Phase);
+    }),
+    ("Giving nonmate check does not cancel Skip", () =>
+    {
+        var skip = Card(CardColor.Red, CardKind.Skip);
+        var next = Card(CardColor.Red, 2);
+        var game = Game([skip, next, Card(CardColor.Blue, 1)], fen: "7k/8/8/8/8/8/R7/K7 w - - 0 1");
+        Accepted(game, 0, Play(skip));
+        Accepted(game, 0, MoveAction("a2", "h2"));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("card", game.ViewFor(0).Phase);
+        Equal(0, game.ViewFor(0).MovesRemaining);
+        RejectedWithoutMutation(game, 1, MoveAction("h8", "g8"));
+        RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
+        Accepted(game, 0, Play(next));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal(2, game.ViewFor(0).MovesRemaining);
     }),
     ("Draw Two waits for a response and accepting it does not skip the opponent", () =>
     {
@@ -403,7 +464,7 @@ var tests = new (string Name, Action Run)[]
             Equal(beforeBoard, JsonSerializer.Serialize(game.ViewFor(0).Board));
         }
     }),
-    ("Check yields the turn with its pending penalty and stacking still requires a legal escape", () =>
+    ("A completed draw-card turn passes its check and penalty, and stacking requires a legal escape", () =>
     {
         var first = Card(CardColor.Red, CardKind.DrawTwo);
         var response = Card(CardColor.Blue, CardKind.DrawTwo);

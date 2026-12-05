@@ -19,7 +19,7 @@ Drag a playable card onto the discard pile, or select it and press **Play card**
 
 Each player starts with **five cards** from the classic finite **108-card deck**: 76 number cards, 24 colored action cards, four Wilds, and four Wild Draw Fours. This matches [Mattel's classic deck](https://service.mattel.com/instruction_sheets/B0001-Eng.pdf); bonus cards from newer 112-card editions are not included. The board starts in the standard chess position, with white moving first. A numbered card starts the discard pile.
 
-On your turn, play a card matching the discard pile's active color, number, or action symbol. Wild cards can be played on any color and let you choose the next active color. After playing a card, make the permitted number of legal chess moves with your current army. You may move the same piece more than once.
+On your turn, play a card matching the discard pile's active color, number, or action symbol. Wild cards can be played on any color and let you choose the next active color. After playing a card, make all the permitted legal chess moves with your current army while your opponent waits. The move allowance belongs only to the player who played the card; the next player must play their own card to receive their own moves. You may move the same piece more than once.
 
 | Card | Effect | Chess moves |
 | --- | --- | --- |
@@ -43,15 +43,15 @@ You win **immediately when you play your last card**, before its chess moves or 
 ### Chess and variant details
 
 - Standard piece movement, castling, en passant, and promotion apply. Kings cannot be captured. Every chess move must leave your own king safe.
-- Giving check ends your move sequence immediately, even if moves remain. The opponent gets a chance to respond; check overrides Skip.
+- Giving check does not end your move sequence or cancel Skip. Finish your remaining moves; your opponent responds on their own turn. Checkmate ends the game immediately, even with moves remaining.
 - If your army runs out of legal moves during a sequence, that sequence ends early.
-- Reverse exchanges players' armies, not the physical locations or movement directions of the pieces. If it gives the opponent an army already in check, the sequence ends immediately so that opponent can respond.
+- Reverse exchanges players' armies, not the physical locations or movement directions of the pieces. You take the card's move with your new army even if the opponent's new army is in check.
 - A 0 card gives zero moves and ends the turn. Exhausting all drawable cards without a match also passes. These card-only turns are permitted while in check; any subsequent chess move must resolve that check.
 - En passant is available only on the immediately following chess move, even when one player has several moves in a row. Card actions alone do not consume it.
 - Action cards match an identical symbol across colors. Wild Draw 4 is always playable. There is no requirement to call “UNO,” and there are no scoring rounds.
 - Automatic fifty-move, threefold-repetition, and insufficient-material draws are not implemented. You can leave and start another room by agreement.
 
-The one-move action cards, check ending a sequence, and card-only turns in check fill in cases not specified by the original variant idea.
+The one-move action cards and card-only turns in check fill in cases not specified by the original variant idea.
 
 ## Run locally
 

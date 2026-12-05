@@ -159,7 +159,8 @@
                         <div class="turn-instruction" aria-live="polite"><h2>@TurnTitle</h2></div>
                         @if (view.Phase == "move")
                         {
-                            <div class="moves-counter"><strong>@view.MovesRemaining</strong><span>chess move@(view.MovesRemaining == 1 ? "" : "s")<br />remaining</span></div>
+                            var ownsMoves = view.CurrentPlayer == Session.Seat;
+                            <div class="moves-counter" role="status" aria-label="@(ownsMoves ? $"You have {view.MovesRemaining} chess move{(view.MovesRemaining == 1 ? "" : "s")} remaining." : $"Your opponent has {view.MovesRemaining} chess move{(view.MovesRemaining == 1 ? "" : "s")} remaining.")"><strong aria-hidden="true">@view.MovesRemaining</strong><span aria-hidden="true">@(ownsMoves ? "Your" : "Opponent’s") move@(view.MovesRemaining == 1 ? "" : "s")<br />remaining</span></div>
                         }
                         else if (view.Phase == "card" && myTurn)
                         {

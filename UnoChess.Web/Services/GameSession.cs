@@ -102,6 +102,12 @@ public sealed partial class GameSession(IJSRuntime js, NavigationManager navigat
     public async Task Submit(GameAction action)
     {
         if (Busy || View is null || !Connected) return;
+        if (View.CurrentPlayer != Seat)
+        {
+            Error = "Wait for your turn.";
+            Changed?.Invoke();
+            return;
+        }
         Error = null;
         if (IsHost)
         {

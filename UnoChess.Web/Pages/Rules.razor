@@ -21,7 +21,7 @@
             <h2 id="turn-heading">Your turn</h2>
             <ol>
                 <li>Play a card matching the discard's active color, number, or action symbol. Wild cards match any color and let you choose the active color.</li>
-                <li>Make the number of legal chess moves allowed by your card. You may move the same piece more than once.</li>
+                <li>Make all the legal chess moves allowed by your card. These moves belong only to you; your opponent waits. You may move the same piece more than once.</li>
                 <li>After your moves, the other player takes their turn unless you played Skip.</li>
             </ol>
             <p>On a normal turn, if you have no matching card, draw until you find one. Keep every card drawn, play the matching card, and take its normal number of chess moves. You cannot draw while holding a playable card.</p>
@@ -37,7 +37,7 @@
                 <tbody>
                     <tr><th scope="row">Number 0–9</th><td>Play the card. A 0 ends your turn without moving a piece.</td><td>Printed number</td></tr>
                     <tr><th scope="row">Reverse</th><td>Exchange armies and rotate your view 180°. Piece positions and movement directions stay the same.</td><td>1 with your new army</td></tr>
-                    <tr><th scope="row">Skip</th><td>Your opponent misses their next turn, unless you give check.</td><td>1</td></tr>
+                    <tr><th scope="row">Skip</th><td>Your opponent misses their next turn.</td><td>1</td></tr>
                     <tr><th scope="row">Draw 2</th><td>Add two cards to the pending draw penalty.</td><td>1</td></tr>
                     <tr><th scope="row">Wild</th><td>Choose the active color.</td><td>1</td></tr>
                     <tr><th scope="row">Wild Draw 4</th><td>Choose the active color and add four cards to the pending draw penalty.</td><td>1</td></tr>
@@ -61,8 +61,8 @@
             <h2 id="chess-heading">Chess rules</h2>
             <ul>
                 <li>Standard piece movement, castling, en passant, and promotion apply. Every chess move must leave your own king safe. Kings cannot be captured.</li>
-                <li>Giving check ends your move sequence immediately, even if moves remain. Your opponent gets a turn to respond; check overrides Skip.</li>
-                <li>If Reverse gives your opponent an army already in check, your sequence ends immediately so they can respond.</li>
+                <li>Giving check does not end your move sequence or cancel Skip. Finish your remaining moves; your opponent responds on their own turn. Checkmate ends the game immediately.</li>
+                <li>After Reverse, finish the card's move with your new army, even if your opponent's new army is in check.</li>
                 <li>A move sequence also ends if your army has no legal moves.</li>
                 <li>A 0 card or exhausting all drawable cards without a match can pass your turn while in check. Your next chess move must still resolve check.</li>
                 <li>En passant is available only on the immediately following chess move, including within one player's move sequence. Card actions alone do not consume it.</li>
