@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
@@ -23,6 +24,10 @@ await guest.OnMessage(firstSnapshot);
 Check(host.View!.Hand.Count == 5 && guest.View!.Hand.Count == 5, "JSON state roundtrip deals five cards to each browser");
 Check(!host.View.Hand.Select(c => c.Id).Intersect(guest.View!.Hand.Select(c => c.Id)).Any(), "Guest receives its own hand, with no host cards");
 Check(!firstSnapshot.Contains("drawPile", StringComparison.OrdinalIgnoreCase), "Snapshot does not contain draw pile");
+var legacySnapshot = JsonNode.Parse(firstSnapshot)!;
+legacySnapshot["view"]!.AsObject().Remove("pendingDrawCount");
+await guest.OnMessage(legacySnapshot.ToJsonString());
+Check(guest.View!.PendingDrawCount == 0, "Snapshots without a draw penalty field default to no pending penalty");
 var gameId = JsonDocument.Parse(firstSnapshot).RootElement.GetProperty("gameId").GetString();
 var revision = host.View.Revision;
 await host.OnMessage(JsonSerializer.Serialize(new { type = "action", version = 1, gameId, revision, action = new GameAction { Kind = "draw" } }, options));
@@ -144,12 +149,13 @@ while (matchHost.View!.Phase != "finished" && actions++ < 1000)
         matchGuest.View!.Revision == matchHost.View.Revision && !matchGuest.Busy &&
         matchGuest.View.CurrentPlayer == matchHost.View.CurrentPlayer &&
         matchGuest.View.Phase == matchHost.View.Phase &&
+        matchGuest.View.PendingDrawCount == matchHost.View.PendingDrawCount &&
         matchGuest.View.HandCounts.SequenceEqual(matchHost.View.HandCounts) &&
         JsonSerializer.Serialize(matchGuest.View.Board, options) == JsonSerializer.Serialize(matchHost.View.Board, options);
 }
 Check(guestActions > 0 && guestChessMoves > 0 && hostChessMoves > 0, "Both browser services play legal cards and chess moves through the actual game engine");
 Check(guestWaitedForAcknowledgement, "Guest commands wait for host validation instead of advancing the board locally");
-Check(everyStateSynchronized, "Every accepted action advances one revision and synchronizes board, phase, turn and hand counts");
+Check(everyStateSynchronized, "Every accepted action advances one revision and synchronizes board, phase, turn, draw penalty and hand counts");
 Check(actions <= 1000 && matchHost.View!.Phase == "finished" && matchHost.View.Winner is not null,
     $"A complete deterministic two-browser match reaches a win within the action bound ({actions} actions)");
 Check(matchGuest.View!.Phase == "finished" && matchGuest.View.Winner == matchHost.View!.Winner && matchGuest.View.Result == matchHost.View.Result,
@@ -174,9 +180,104 @@ Check(matchHost.View.Hand.Count == 5 && matchGuest.View.Hand.Count == 5 &&
 var rematchSnapshot = JsonSerializer.Serialize(matchHost.View, options);
 await matchHost.OnMessage(JsonSerializer.Serialize(new { version = 1, type = "action", gameId = originalGameId, revision = 0, action = new GameAction { Kind = "draw" } }, options));
 Check(JsonSerializer.Serialize(matchHost.View, options) == rematchSnapshot, "A delayed command from the previous game cannot change the rematch");
+
+// A real seeded deal supplies a +2 -> +4 exchange. Only the initial engine is
+// injected; the penalty, chess moves and private views travel over normal messages.
+UnoGame? stackGame = null;
+UnoCard? initialDrawTwo = null, guestDrawFour = null, invalidGuestCard = null, hostNumber = null;
+for (var seed = 0; seed < 10000 && stackGame is null; seed++)
+{
+    var candidate = new UnoGame(seed);
+    var candidateHost = candidate.ViewFor(0);
+    var candidateGuest = candidate.ViewFor(1);
+    var drawTwo = candidateHost.Hand.FirstOrDefault(c => c.Kind == CardKind.DrawTwo && Match(c, candidateHost));
+    var drawFour = candidateGuest.Hand.FirstOrDefault(c => c.Kind == CardKind.WildDrawFour);
+    var ordinaryHost = candidateHost.Hand.FirstOrDefault(c => c.Kind == CardKind.Number && c.Number > 0);
+    var ordinaryGuest = drawTwo is null ? null : candidateGuest.Hand.FirstOrDefault(c =>
+        c.Kind is not (CardKind.DrawTwo or CardKind.WildDrawFour) && (c.Kind == CardKind.Wild || c.Color == drawTwo.Color));
+    if (drawTwo is null || drawFour is null || ordinaryHost is null || ordinaryGuest is null) continue;
+    stackGame = candidate; initialDrawTwo = drawTwo; guestDrawFour = drawFour;
+    invalidGuestCard = ordinaryGuest; hostNumber = ordinaryHost;
+}
+if (stackGame is null) throw new Exception("Could not find the deterministic draw-stacking test deal.");
+var stackHostRuntime = new FakeRuntime();
+var stackGuestRuntime = new FakeRuntime();
+await using var stackHost = new GameSession(stackHostRuntime, new FakeNavigation());
+await using var stackGuest = new GameSession(stackGuestRuntime, new FakeNavigation());
+await stackHost.CreateRoom();
+typeof(GameSession).GetField("game", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+    .SetValue(stackHost, stackGame);
+await stackGuest.JoinRoom(stackHost.RoomCode);
+await stackGuest.OnConnected();
+await stackHost.OnConnected();
+int stackHostRead = 0, stackGuestRead = 0;
+async Task RelayStack()
+{
+    var messages = 0;
+    while (stackHostRead < stackHostRuntime.Module.Sent.Count || stackGuestRead < stackGuestRuntime.Module.Sent.Count)
+    {
+        if (++messages > 100) throw new Exception("Stacking relay entered a loop.");
+        if (stackHostRead < stackHostRuntime.Module.Sent.Count)
+            await stackGuest.OnMessage(stackHostRuntime.Module.Sent[stackHostRead++]);
+        if (stackGuestRead < stackGuestRuntime.Module.Sent.Count)
+            await stackHost.OnMessage(stackGuestRuntime.Module.Sent[stackGuestRead++]);
+    }
+}
+async Task StackAction(GameSession actor, GameAction action)
+{
+    await actor.Submit(action);
+    await RelayStack();
+    if (actor.Error is not null) throw new Exception($"Stacking action failed: {actor.Error}");
+}
+await RelayStack();
+await StackAction(stackHost, new GameAction { Kind = "play", CardId = initialDrawTwo!.Id });
+Check(stackHost.View!.PendingDrawCount == 2 && stackGuest.View!.PendingDrawCount == 2 &&
+    stackHost.View.Phase == "move" && stackHost.View.MovesRemaining == 1 && stackGuest.View.Hand.Count == 5,
+    "Playing draw two publishes a pending penalty and one chess move without drawing opponent cards immediately");
+Check(JsonDocument.Parse(stackHostRuntime.Module.Sent.Last()).RootElement.GetProperty("view").GetProperty("pendingDrawCount").GetInt32() == 2,
+    "The production wire serializer includes the public pending draw total");
+var firstStackMove = stackHost.View.LegalMoves.First();
+await StackAction(stackHost, new GameAction { Kind = "move", From = firstStackMove.From, To = firstStackMove.To, Promotion = firstStackMove.Promotion });
+Check(stackHost.View.CurrentPlayer == 1 && stackGuest.View!.Phase == "card" && stackGuest.View.PendingDrawCount == 2,
+    "The opponent receives the pending draw penalty after the actor's chess move");
+var beforeInvalidHost = JsonSerializer.Serialize(stackHost.View, options);
+var beforeInvalidGuest = JsonSerializer.Serialize(stackGuest.View, options);
+await stackGuest.Submit(new GameAction { Kind = "play", CardId = invalidGuestCard!.Id, ChosenColor = CardColor.Red });
+await RelayStack();
+Check(stackGuest.Error is not null && !stackGuest.Busy &&
+    JsonSerializer.Serialize(stackHost.View, options) == beforeInvalidHost && JsonSerializer.Serialize(stackGuest.View, options) == beforeInvalidGuest,
+    "A matching ordinary card cannot evade a pending penalty and rejection preserves both browser states");
+await StackAction(stackGuest, new GameAction { Kind = "play", CardId = guestDrawFour!.Id, ChosenColor = hostNumber!.Color });
+Check(stackHost.View.PendingDrawCount == 6 && stackGuest.View!.PendingDrawCount == 6 &&
+    stackHost.View.Hand.Count == 4 && stackGuest.View.Hand.Count == 4 && stackGuest.View.MovesRemaining == 1,
+    "A guest draw four stacks to six publicly while both players retain private hands");
+var secondStackMove = stackGuest.View!.LegalMoves.First();
+await StackAction(stackGuest, new GameAction { Kind = "move", From = secondStackMove.From, To = secondStackMove.To, Promotion = secondStackMove.Promotion });
+var boardBeforePenalty = JsonSerializer.Serialize(stackHost.View.Board, options);
+var guestHandBeforePenalty = JsonSerializer.Serialize(stackGuest.View.Hand, options);
+var penaltyRevision = stackHost.View.Revision;
+await StackAction(stackHost, new GameAction { Kind = "draw" });
+Check(stackHost.View.PendingDrawCount == 0 && stackGuest.View.PendingDrawCount == 0 &&
+    stackHost.View.Revision == penaltyRevision + 1 && stackGuest.View.Revision == stackHost.View.Revision &&
+    stackHost.View.Hand.Count == 10 && stackGuest.View.HandCounts[0] == 10 && stackHost.View.CurrentPlayer == 0 &&
+    stackGuest.View.CurrentPlayer == 0 && stackHost.View.Phase == "card" && stackGuest.View.Phase == "card" && stackHost.View.MovesRemaining == 0,
+    "Accepting the stacked penalty draws six, clears it and preserves the recipient's normal card turn");
+Check(JsonSerializer.Serialize(stackHost.View.Board, options) == boardBeforePenalty &&
+    JsonSerializer.Serialize(stackGuest.View.Hand, options) == guestHandBeforePenalty &&
+    !stackHost.View.Hand.Select(c => c.Id).Intersect(stackGuest.View.Hand.Select(c => c.Id)).Any() &&
+    !stackHostRuntime.Module.Sent.Last().Contains("drawPile", StringComparison.OrdinalIgnoreCase),
+    "Penalty acceptance leaves the board unchanged and exposes only the recipient's hand count to the opponent");
+await StackAction(stackHost, new GameAction { Kind = "play", CardId = hostNumber.Id });
+Check(stackHost.View.PendingDrawCount == 0 && stackGuest.View.PendingDrawCount == 0 && stackHost.View.CurrentPlayer == 0 &&
+    stackHost.View.Phase == "move" && stackHost.View.MovesRemaining == hostNumber.Number && stackGuest.View.TopCard.Id == hostNumber.Id,
+    "After accepting a penalty the recipient can play a normal card and receive its chess moves");
 Console.WriteLine($"{passed} session checks passed.");
 
-static bool Match(UnoCard card, GameView view) => card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == view.ActiveColor || (card.Kind == CardKind.Number && view.TopCard.Kind == CardKind.Number && card.Number == view.TopCard.Number) || (card.Kind != CardKind.Number && card.Kind == view.TopCard.Kind);
+static bool Match(UnoCard card, GameView view) =>
+    (view.PendingDrawCount == 0 || card.Kind is CardKind.DrawTwo or CardKind.WildDrawFour) &&
+    (card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == view.ActiveColor ||
+        (card.Kind == CardKind.Number && view.TopCard.Kind == CardKind.Number && card.Number == view.TopCard.Number) ||
+        (card.Kind != CardKind.Number && card.Kind == view.TopCard.Kind));
 static string MessageGameId(string json)
 {
     using var document = JsonDocument.Parse(json);

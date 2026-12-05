@@ -14,6 +14,7 @@ public sealed class UnoGame
     private readonly Random? _random;
     private int _currentPlayer;
     private int _movesRemaining;
+    private int _pendingDrawCount;
     private bool _skipOpponent;
     private string _phase = "card";
     private CardColor _activeColor;
@@ -52,6 +53,7 @@ public sealed class UnoGame
             CurrentPlayer = _currentPlayer,
             PlayerColors = (PieceColor[])_playerColors.Clone(),
             MovesRemaining = _movesRemaining,
+            PendingDrawCount = _pendingDrawCount,
             Phase = _phase,
             Winner = _winner,
             Result = _result,
@@ -85,7 +87,9 @@ public sealed class UnoGame
         if (_phase != "card") return Fail("Finish your chess moves before playing another card.");
         var card = _hands[_currentPlayer].FirstOrDefault(c => c.Id == action.CardId);
         if (card is null) return Fail("That card is not in your hand.");
-        if (!IsPlayable(card)) return Fail("Match the active color, number or action symbol, or play a wild card.");
+        if (!IsPlayable(card)) return Fail(_pendingDrawCount > 0
+            ? "Stack a matching Draw 2 or Wild Draw 4, or draw to accept the pending penalty."
+            : "Match the active color, number or action symbol, or play a wild card.");
         var wild = card.Kind is CardKind.Wild or CardKind.WildDrawFour;
         if (wild && action.ChosenColor is not (CardColor.Red or CardColor.Yellow or CardColor.Green or CardColor.Blue))
             return Fail("Choose red, yellow, green or blue for your wild card.");
@@ -115,17 +119,8 @@ public sealed class UnoGame
         }
         if (card.Kind is CardKind.DrawTwo or CardKind.WildDrawFour)
         {
-            var opponent = 1 - _currentPlayer;
-            var requested = card.Kind == CardKind.DrawTwo ? 2 : 4;
-            var drawn = 0;
-            for (var i = 0; i < requested; i++)
-            {
-                var extra = TakeCard();
-                if (extra is null) break;
-                _hands[opponent].Add(extra);
-                drawn++;
-            }
-            AddLog($"Player {opponent + 1} draws {drawn} card{(drawn == 1 ? "" : "s")}.");
+            _pendingDrawCount += card.Kind == CardKind.DrawTwo ? 2 : 4;
+            AddLog($"Draw penalty is now {_pendingDrawCount}. The next player may stack a matching draw card or accept the penalty.");
         }
         if (_movesRemaining == 0) EndTurn();
         else
@@ -139,6 +134,19 @@ public sealed class UnoGame
     private ActionResult DrawCard()
     {
         if (_phase != "card") return Fail("Finish your chess moves before drawing a card.");
+        if (_pendingDrawCount > 0)
+        {
+            var requested = _pendingDrawCount;
+            var penaltyDrawn = 0;
+            while (penaltyDrawn < requested && TakeCard() is { } penaltyCard)
+            {
+                _hands[_currentPlayer].Add(penaltyCard);
+                penaltyDrawn++;
+            }
+            _pendingDrawCount = 0;
+            AddLog($"Player {_currentPlayer + 1} accepts the {requested}-card penalty and draws {penaltyDrawn} card{(penaltyDrawn == 1 ? "" : "s")}{(penaltyDrawn < requested ? " (the available deck is exhausted)" : "")}. Their card turn continues.");
+            return Ok();
+        }
         if (_hands[_currentPlayer].Any(IsPlayable)) return Fail("You have a playable card. Play it before moving.");
         var drawn = 0;
         while (TakeCard() is { } card)
@@ -190,9 +198,10 @@ public sealed class UnoGame
     }
 
     private bool IsPlayable(UnoCard card) =>
-        card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == _activeColor ||
+        (_pendingDrawCount == 0 || card.Kind is CardKind.DrawTwo or CardKind.WildDrawFour) &&
+        (card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == _activeColor ||
         (card.Kind == CardKind.Number && TopCard.Kind == CardKind.Number && card.Number == TopCard.Number) ||
-        (card.Kind != CardKind.Number && card.Kind == TopCard.Kind);
+        (card.Kind != CardKind.Number && card.Kind == TopCard.Kind));
 
     private void EndTurn()
     {
@@ -221,6 +230,7 @@ public sealed class UnoGame
         _winner = winner;
         _result = result;
         _movesRemaining = 0;
+        _pendingDrawCount = 0;
         _skipOpponent = false;
         AddLog(result);
     }
@@ -305,6 +315,7 @@ public sealed class UnoGame
             _playerColors = (PieceColor[])fixture.PlayerColors.Clone(),
             _currentPlayer = fixture.CurrentPlayer,
             _movesRemaining = fixture.MovesRemaining,
+            _pendingDrawCount = fixture.PendingDrawCount,
             _phase = fixture.Phase,
             _activeColor = fixture.ActiveColor,
             _skipOpponent = fixture.SkipOpponent

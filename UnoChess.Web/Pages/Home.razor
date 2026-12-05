@@ -1,16 +1,17 @@
 @page "/"
 @using UnoChess.Core
 @using UnoChess.Web.Services
-@implements IDisposable
+@implements IAsyncDisposable
 @inject GameSession Session
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 <PageTitle>Uno Chess</PageTitle>
-<div class="app-shell" @onkeydown="HandleKeyDown" inert="@HasModal" aria-hidden="@(HasModal ? "true" : "false")">
+<div class="app-shell" @ref="_dragRoot" @onkeydown="HandleKeyDown" inert="@HasModal" aria-hidden="@(HasModal ? "true" : "false")">
     <header class="site-header">
-        <a class="brand" href="./" aria-label="Uno Chess home">Uno Chess</a>
+        <Brand />
         <nav class="header-actions" aria-label="Main navigation">
-            <button class="text-button rules-button" @onclick="() => _showRules = true">Rules</button>
+            <a class="text-button" href="rules">Rules</a>
             @if (Session.HasRoom || Session.View is not null)
             {
                 <button class="text-button leave-button" @onclick="() => _confirmLeave = true">Leave game</button>
@@ -28,7 +29,6 @@
         <main class="lobby">
             <section class="lobby-controls">
                 <h1>Uno Chess</h1>
-                <p class="lobby-description">Play a card, then make that many chess moves.</p>
                 @if (Session.HasRoom)
                 {
                     <div class="room-panel waiting-panel">
@@ -54,11 +54,6 @@
                         <button class="local-button" disabled="@Session.Busy" @onclick="Session.StartLocal">Play on the same device</button>
                     </div>
                 }
-                <section class="quick-rules">
-                    <h2>How it works</h2>
-                    <ul><li>Each player starts with 5 cards.</li><li>Match the last card's color, number, or symbol.</li><li>The number on your card is your move count.</li><li>Win by checkmate or playing your last card.</li></ul>
-                    <button class="text-button" @onclick="() => _showRules = true">Full rules and special cards</button>
-                </section>
             </section>
             <section class="lobby-board" aria-label="Starting chess position">
                 <div class="demo-board">
@@ -104,7 +99,7 @@
                         <div class="opponent-card-count"><span class="mini-card-stack" aria-hidden="true"><i></i><i></i><i></i></span><strong>@view.HandCounts[otherSeat]</strong><span>cards</span></div>
                         @if (view.CurrentPlayer == otherSeat && view.Phase != "finished") { <span class="turn-indicator">Their turn</span> }
                     </div>
-                    <div class="chess-board @(myTurn && view.Phase == "move" ? "board-active" : "")" role="group" aria-label="Chess board, @myColor perspective">
+                    <div @ref="_boardElement" class="chess-board @(_rotating ? "board-rotating" : "") @(myTurn && view.Phase == "move" ? "board-active" : "")" role="group" aria-label="Chess board, @myColor perspective" aria-busy="@(_rotating ? "true" : "false")">
                         @for (var display = 0; display < 64; display++)
                         {
                             var square = myColor == PieceColor.White ? display : 63 - display;
@@ -136,24 +131,29 @@
                         <div class="section-label"><span class="live-dot @(myTurn ? "" : "muted-dot")"></span> @(view.Phase == "finished" ? "GAME OVER" : myTurn ? "YOUR TURN" : "OPPONENT'S TURN")</div>
                         <div class="discard-area">
                             <div class="draw-pile" aria-label="Draw pile"><div class="stack-shadow"></div><UnoCardFace Card="view.TopCard" Back="true" /><span>DRAW PILE</span></div>
-                            <div class="discard-card"><UnoCardFace Card="view.TopCard" /><span>DISCARD</span></div>
+                            <div class="discard-card" data-card-drop data-drop-enabled="@(CanDropCard ? "true" : "false")" aria-label="Discard pile: @CardName(view.TopCard)" aria-live="polite" aria-atomic="true"><UnoCardFace Card="view.TopCard" /><span>DISCARD</span><span class="sr-only">@CardName(view.TopCard)</span></div>
                         </div>
-                        <div class="active-color"><span class="color-dot color-@view.ActiveColor.ToString().ToLowerInvariant()"></span> Active color <strong>@view.ActiveColor</strong></div>
-                        <div class="turn-instruction" aria-live="polite"><h2>@TurnTitle</h2><p>@TurnInstruction</p></div>
+                        <div class="active-color">
+                            <span class="color-dot color-@view.ActiveColor.ToString().ToLowerInvariant()"></span> Active color <strong>@view.ActiveColor</strong>
+                            @if (view.PendingDrawCount > 0)
+                            {
+                                <span class="draw-stack-count" role="status"><span>Draw stack</span><strong>+@view.PendingDrawCount</strong></span>
+                            }
+                        </div>
+                        <div class="turn-instruction" aria-live="polite"><h2>@TurnTitle</h2></div>
                         @if (view.Phase == "move")
                         {
                             <div class="moves-counter"><strong>@view.MovesRemaining</strong><span>chess move@(view.MovesRemaining == 1 ? "" : "s")<br />remaining</span></div>
                         }
                         else if (view.Phase == "card" && myTurn)
                         {
-                            <button class="button button-secondary full-width draw-button" disabled="@(Session.Busy || HasPlayableCard || _privacyCurtain)" @onclick="DrawCard">Draw until playable</button>
-                            <p class="action-hint">@(HasPlayableCard ? "Choose a matching card below." : "Draw cards until you find a match.")</p>
+                            <button class="button button-secondary full-width draw-button" disabled="@(Session.Busy || (view.PendingDrawCount == 0 && HasPlayableCard) || _privacyCurtain || _rotating)" @onclick="DrawCard">@(view.PendingDrawCount > 0 ? $"Draw {view.PendingDrawCount}" : "Draw")</button>
                         }
                         @if (view.Phase == "finished")
                         {
                             <button class="button button-primary full-width" disabled="@(Session.Busy || !Session.Connected)" @onclick="Rematch">Play again</button>
                         }
-                        @if (view.InCheck && view.Phase != "finished") { <div class="check-notice">Check. Your next chess move must protect your king.</div> }
+                        @if (view.InCheck && view.Phase != "finished") { <div class="check-notice">Check</div> }
                     </section>
                     <section class="activity-panel">
                         <div class="section-label">MOVE HISTORY</div>
@@ -168,50 +168,31 @@
 
                 </aside>
                 <section class="hand-panel" aria-label="Your cards">
-                    <div class="hand-heading"><div><span class="section-label">YOUR HAND</span><span class="hand-count">@view.Hand.Count card@(view.Hand.Count == 1 ? "" : "s")</span></div><span class="hand-instruction">@(myTurn && view.Phase == "card" ? "Select a matching card to play" : "")</span></div>
+                    <div class="hand-heading"><div><span class="section-label">YOUR HAND</span><span class="hand-count">@view.Hand.Count card@(view.Hand.Count == 1 ? "" : "s")</span></div></div>
                     <div class="hand-cards">
                         @foreach (var card in view.Hand)
                         {
                             var playable = CanPlayCard(card);
-                            <button class="hand-card @(_selectedCard?.Id == card.Id ? "card-selected" : "") @(playable && myTurn && view.Phase == "card" && !_privacyCurtain ? "card-playable" : "")" disabled="@(!myTurn || view.Phase != "card" || !playable || Session.Busy || _privacyCurtain)" aria-label="@(_privacyCurtain ? "Hidden card" : CardName(card) + (playable ? ", playable" : ", no match"))" aria-pressed="@(_selectedCard?.Id == card.Id)" @onclick="() => SelectCard(card)">
+                            <button @key="card.Id" data-card-id="@card.Id" class="hand-card @(_selectedCard?.Id == card.Id ? "card-selected" : "") @(playable && myTurn && view.Phase == "card" && !_privacyCurtain ? "card-playable" : "")" disabled="@(!CanDropCard || !playable)" aria-label="@(_privacyCurtain ? "Hidden card" : CardName(card) + (playable ? ", playable" : ", not playable"))" aria-pressed="@(_selectedCard?.Id == card.Id)" @onclick="() => SelectCard(card)">
                                 <UnoCardFace Card="card" Back="_privacyCurtain" />
-                                @if (!_privacyCurtain) { <span class="card-caption">@CardCaption(card)</span> }
                                 @if (playable && myTurn && view.Phase == "card" && !_privacyCurtain) { <span class="playable-dot" aria-hidden="true"></span> }
                             </button>
                         }
                     </div>
-                    <div class="hand-action-row">
-                        @if (_selectedCard is { } selected && !_privacyCurtain && myTurn && view.Phase == "card")
-                        {
-                            <div class="selected-description"><strong>@CardName(selected)</strong><span>@CardEffect(selected)</span></div>
+                    @if (_selectedCard is { } selected && !_privacyCurtain && myTurn && view.Phase == "card")
+                    {
+                        <div class="hand-action-row">
+                            <div class="selected-description"><strong>@CardName(selected)</strong></div>
                             <button class="button button-primary play-card-button" disabled="@Session.Busy" @onclick="PlaySelected">Play card</button>
-                        }
-                        else
-                        {
-                            <span class="hand-tip">Match the active color, number, or symbol. Wild cards always play.</span>
-                        }
-                    </div>
+                        </div>
+                    }
                 </section>
             </div>
         </main>
     }
-    <footer class="site-footer"><span>Uno Chess · Unofficial chess variant</span><button class="text-button" @onclick="() => _showRules = true">Rules</button></footer>
+    <footer class="site-footer"><span>Uno Chess · Unofficial chess variant</span><a class="text-button" href="rules">Rules</a></footer>
 </div>
 
-@if (_showRules)
-{
-    <div class="modal-backdrop" @onkeydown="HandleKeyDown" @onclick="() => _showRules = false">
-        <section class="modal rules-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="rules-title" @onclick:stopPropagation>
-            <button class="modal-close" @onclick="() => _showRules = false" aria-label="Close rules">×</button>
-            <h2 id="rules-title">Rules</h2>
-            <p class="modal-intro">A two-player chess variant using a standard 108-card UNO deck.</p>
-            <div class="rules-steps"><div><span>01</span><h3>Match your card</h3><p>Start with 5 cards. Match the discard's color, number, or action symbol. Wild cards match anything.</p></div><div><span>02</span><h3>Make your moves</h3><p>A number card gives you that many consecutive chess moves. A 0 ends your turn. Action cards give you 1 move.</p></div><div><span>03</span><h3>Win the game</h3><p>Checkmate your opponent, or play your last card to win immediately. No need to call “UNO”.</p></div></div>
-            <div class="special-rules"><div><span class="rule-symbol rule-blue">⇄</span><p><strong>Reverse</strong>Swap armies and rotate the board 180°. Your new pieces are yours immediately.</p></div><div><span class="rule-symbol rule-red">⊘</span><p><strong>Skip</strong>Your opponent misses their next turn. You take 1 chess move first.</p></div><div><span class="rule-symbol rule-green">+2</span><p><strong>Draw 2 / Draw 4</strong>Your opponent draws that many cards. They still get their turn. Draw 4 is wild.</p></div><div><span class="rule-symbol rule-wild">✦</span><p><strong>Wild</strong>Choose the next active color, then take 1 chess move.</p></div></div>
-            <div class="rules-note"><strong>Other rules</strong><p>If you have no matching card, draw until you get one, then play it. Giving check ends your move sequence and lets your opponent respond, even after a Skip. Playing 0 may pass the turn while in check; your next chess move must resolve check. Standard legal chess moves, castling, en passant, and promotion apply. Kings cannot be captured. Stalemate is a draw. The deck contains 108 cards and reshuffles when needed.</p><p>Online rooms connect browser to browser. The host must keep their tab open. Local play hides each hand between turns.</p></div>
-            <button class="button button-primary full-width" @onclick="() => _showRules = false">Close</button>
-        </section>
-    </div>
-}
 @if (_privacyCurtain && Session.IsLocal && Session.View is { Phase: not "finished" })
 {
     <div class="modal-backdrop privacy-backdrop" @onkeydown="HandleKeyDown"><section class="modal compact-modal" role="dialog" aria-modal="true" tabindex="-1" @ref="_activeDialog" aria-labelledby="privacy-title"><h2 id="privacy-title">Player @(Session.Seat + 1)'s turn</h2><p>Pass the device to Player @(Session.Seat + 1).<br />You are playing @Session.View.PlayerColors[Session.Seat].</p><button class="button button-primary full-width" @onclick="() => _privacyCurtain = false">Show my hand</button></section></div>
@@ -235,17 +216,49 @@
 
 @code {
     private string _roomInput = "";
-    private bool _showRules, _confirmLeave, _privacyCurtain, _choosingColor, _dismissResult;
+    private bool _confirmLeave, _privacyCurtain, _choosingColor, _dismissResult;
     private UnoCard? _selectedCard;
     private int? _selectedSquare, _promotionTo;
     private int _previousSeat = -1, _previousRevision = -1;
     private GameView? _previousView;
     private ElementReference _activeDialog;
+    private ElementReference _dragRoot;
+    private ElementReference _boardElement;
+    private IJSObjectReference? _cardModule, _cardDrag;
+    private DotNetObjectReference<Home>? _dragReference;
+    private bool _disposed;
+    private bool _pendingReverseRotation, _rotating;
+    private int _rotationVersion;
     private string _focusedDialog = "";
-    private string DialogKey => _confirmLeave ? "leave" : Session.View?.Phase == "finished" && !_dismissResult ? "result" : _promotionTo is not null ? "promotion" : _choosingColor ? "color" : _privacyCurtain && Session.IsLocal && Session.View?.Phase != "finished" ? "privacy" : _showRules ? "rules" : "";
+    private string DialogKey => _confirmLeave ? "leave" : Session.View?.Phase == "finished" && !_dismissResult ? "result" : _promotionTo is not null ? "promotion" : _choosingColor ? "color" : _privacyCurtain && Session.IsLocal && Session.View?.Phase != "finished" ? "privacy" : "";
     private bool HasModal => DialogKey.Length > 0;
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/cards.js");
+            if (_disposed) { await module.DisposeAsync(); return; }
+            _cardModule = module;
+            _dragReference = DotNetObjectReference.Create(this);
+            var binding = await module.InvokeAsync<IJSObjectReference>("bindCardDrag", _dragRoot, _dragReference);
+            if (_disposed) { await binding.InvokeVoidAsync("dispose"); await binding.DisposeAsync(); return; }
+            _cardDrag = binding;
+        }
+        if (!CanDropCard) await CancelDrag();
+        if (_pendingReverseRotation && _cardModule is not null && Session.View is not null)
+        {
+            _pendingReverseRotation = false;
+            var version = _rotationVersion;
+            try { await _cardModule.InvokeVoidAsync("animateBoardReverse", _boardElement); }
+            finally
+            {
+                if (!_disposed && version == _rotationVersion)
+                {
+                    _rotating = false;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
         var dialog = DialogKey;
         if (dialog != _focusedDialog)
         {
@@ -256,6 +269,10 @@
     protected override void OnInitialized()
     {
         Session.Changed += SessionChanged;
+        _privacyCurtain = Session.IsLocal && Session.View is { Phase: not "finished" };
+        _previousView = Session.View;
+        _previousSeat = Session.View is null ? -1 : Session.Seat;
+        _previousRevision = Session.View?.Revision ?? -1;
         var query = new Uri(Navigation.Uri).Query.TrimStart('?').Split('&');
         foreach (var item in query)
         {
@@ -263,18 +280,42 @@
             if (pair.Length == 2 && pair[0] == "room") _roomInput = Uri.UnescapeDataString(pair[1]);
         }
     }
-    private void HandleKeyDown(KeyboardEventArgs args)
+    private async Task HandleKeyDown(KeyboardEventArgs args)
     {
         if (args.Key != "Escape") return;
-        _showRules = false; _confirmLeave = false; _choosingColor = false; _promotionTo = null;
+        await CancelDrag();
+        _confirmLeave = false; _choosingColor = false; _promotionTo = null;
         _selectedCard = null; _selectedSquare = null;
         if (Session.View?.Phase == "finished") _dismissResult = true;
     }
-    public void Dispose() => Session.Changed -= SessionChanged;
-    private void SessionChanged() => _ = InvokeAsync(() =>
+    private async Task CancelDrag()
     {
+        if (_cardDrag is not null) await _cardDrag.InvokeVoidAsync("cancel");
+    }
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        Session.Changed -= SessionChanged;
+        if (_cardDrag is not null)
+        {
+            await _cardDrag.InvokeVoidAsync("dispose");
+            await _cardDrag.DisposeAsync();
+        }
+        if (_cardModule is not null) await _cardModule.DisposeAsync();
+        _dragReference?.Dispose();
+    }
+    private void SessionChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_disposed) return;
         if (Session.View is { } view)
         {
+            if (_previousView is { } previous && _previousSeat == Session.Seat
+                && previous.PlayerColors[0] != view.PlayerColors[0] && view.TopCard.Kind == CardKind.Reverse)
+            {
+                _rotationVersion++;
+                _pendingReverseRotation = true;
+                _rotating = true;
+            }
             if (Session.IsLocal && (_previousSeat != Session.Seat || _previousView is null)) _privacyCurtain = true;
             if (_previousRevision != view.Revision || _previousSeat != Session.Seat)
             {
@@ -283,27 +324,52 @@
             if (view.Phase != "finished") _dismissResult = false;
             _previousRevision = view.Revision;
         }
-        else { _privacyCurtain = false; _selectedCard = null; _selectedSquare = null; _dismissResult = false; }
+        else
+        {
+            _privacyCurtain = false; _selectedCard = null; _selectedSquare = null; _dismissResult = false;
+            _rotationVersion++; _pendingReverseRotation = false; _rotating = false;
+        }
         _previousSeat = Session.Seat; _previousView = Session.View;
         StateHasChanged();
+        await CancelDrag();
     });
     private Task JoinRoom() => Session.JoinRoom(_roomInput.Trim());
     private bool IsMyTurn => Session.Connected && Session.View is { } view && view.CurrentPlayer == Session.Seat && view.Phase != "finished";
-    private bool CanMove => IsMyTurn && Session.View!.Phase == "move" && !Session.Busy;
-    private bool CanPlayCard(UnoCard card) => Session.View is { } v && (card.Color == CardColor.Wild || card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == v.ActiveColor || (card.Kind == CardKind.Number && v.TopCard.Kind == CardKind.Number ? card.Number == v.TopCard.Number : card.Kind != CardKind.Number && card.Kind == v.TopCard.Kind));
+    private bool CanMove => IsMyTurn && Session.View!.Phase == "move" && !Session.Busy && !_rotating;
+    private bool CanSubmitCard => IsMyTurn && Session.View!.Phase == "card" && !Session.Busy && !_privacyCurtain && !_disposed && !_rotating;
+    private bool CanDropCard => CanSubmitCard && !HasModal;
+    private bool CanPlayCard(UnoCard card) => Session.View is { } v
+        && (v.PendingDrawCount == 0 || card.Kind is CardKind.DrawTwo or CardKind.WildDrawFour)
+        && (card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == v.ActiveColor
+            || (card.Kind == CardKind.Number && v.TopCard.Kind == CardKind.Number
+                ? card.Number == v.TopCard.Number : card.Kind != CardKind.Number && card.Kind == v.TopCard.Kind));
     private bool HasPlayableCard => Session.View?.Hand.Any(CanPlayCard) == true;
     private bool IsDestination(int square) => _selectedSquare is { } from && CanMove && Session.View!.LegalMoves.Any(m => m.From == from && m.To == square);
     private string PlayerName(int seat, bool mine) => Session.IsLocal ? $"Player {seat + 1}" : mine ? "You" : "Your opponent";
     private string TurnTitle => !Session.Connected ? "Disconnected" : Session.View switch { { Phase: "finished" } => "Game over", { Phase: "move" } => IsMyTurn ? "Make a move" : "Opponent’s turn", _ => IsMyTurn ? "Play a card" : "Opponent’s turn" };
-    private string TurnInstruction => !Session.Connected ? "Leave this game and create a new room to reconnect." : Session.View is not { } v ? "" : v.Phase == "finished" ? v.Result ?? "The game has ended." : !IsMyTurn ? "Waiting for your opponent." : v.Phase == "move" ? "Select a piece, then a highlighted square. Giving check ends your move sequence." : $"Match {v.ActiveColor.ToString().ToLowerInvariant()} or {MatchLabel(v.TopCard)}, or play a wild card.";
-    private static string MatchLabel(UnoCard card) => card.Kind == CardKind.Number ? card.Number.ToString() : card.Kind switch { CardKind.Reverse => "reverse", CardKind.Skip => "skip", CardKind.DrawTwo => "+2", CardKind.WildDrawFour => "+4", _ => "the last symbol" };
     private static string CardName(UnoCard card) => card.Kind switch { CardKind.Number => $"{card.Color} {card.Number}", CardKind.Wild => "Wild", CardKind.WildDrawFour => "Wild draw 4", CardKind.DrawTwo => $"{card.Color} draw 2", _ => $"{card.Color} {card.Kind.ToString().ToLowerInvariant()}" };
-    private static string CardCaption(UnoCard card) => card.Kind switch { CardKind.Number => $"{card.Number} move{(card.Number == 1 ? "" : "s")}", CardKind.Reverse => "Reverse", CardKind.Skip => "Skip", CardKind.DrawTwo => "Draw two", CardKind.WildDrawFour => "Draw four", _ => "Wild" };
-    private static string CardEffect(UnoCard card) => card.Kind switch { CardKind.Number => card.Number == 0 ? "Play this card and pass the turn." : $"Take {card.Number} chess move{(card.Number == 1 ? "" : "s")}.", CardKind.Reverse => "Swap armies, then take 1 chess move.", CardKind.Skip => "Take 1 chess move. Your opponent skips their turn.", CardKind.DrawTwo => "Your opponent draws 2. Take 1 chess move.", CardKind.WildDrawFour => "Choose a color. Opponent draws 4. Take 1 move.", _ => "Choose a color, then take 1 chess move." };
     private static string SquareLabel(int square, Piece? piece, bool legal) => $"{(char)('a' + square % 8)}{8 - square / 8}, {(piece is null ? "empty" : $"{piece.Color} {piece.Kind}")}{(legal ? ", legal destination" : "")}";
-    private void SelectCard(UnoCard card) { if (IsMyTurn && CanPlayCard(card)) _selectedCard = _selectedCard?.Id == card.Id ? null : card; }
-    private async Task PlaySelected() { if (_selectedCard is null) return; if (_selectedCard.Kind is CardKind.Wild or CardKind.WildDrawFour) _choosingColor = true; else await PlayCard(_selectedCard.Color); }
-    private async Task PlayCard(CardColor color) { if (_selectedCard is not { } card) return; _choosingColor = false; await Session.Submit(new GameAction { Kind = "play", CardId = card.Id, ChosenColor = color }); }
+    private void SelectCard(UnoCard card) { if (CanDropCard && CanPlayCard(card)) _selectedCard = _selectedCard?.Id == card.Id ? null : card; }
+    [JSInvokable]
+    public Task DropCard(int cardId) => InvokeAsync(async () =>
+    {
+        if (!CanDropCard || Session.View?.Hand.FirstOrDefault(c => c.Id == cardId) is not { } card || !CanPlayCard(card)) return;
+        _selectedCard = card;
+        await PlaySelected();
+        StateHasChanged();
+    });
+    private async Task PlaySelected()
+    {
+        if (!CanDropCard || _selectedCard is not { } card || !CanPlayCard(card)) return;
+        if (card.Kind is CardKind.Wild or CardKind.WildDrawFour) _choosingColor = true;
+        else await PlayCard(card.Color);
+    }
+    private async Task PlayCard(CardColor color)
+    {
+        if (!CanSubmitCard || _selectedCard is not { } card || !Session.View!.Hand.Any(c => c.Id == card.Id) || !CanPlayCard(card)) return;
+        _choosingColor = false;
+        await Session.Submit(new GameAction { Kind = "play", CardId = card.Id, ChosenColor = color });
+    }
     private Task DrawCard() => Session.Submit(new GameAction { Kind = "draw" });
     private async Task SelectSquare(int square)
     {

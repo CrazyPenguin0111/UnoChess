@@ -40,15 +40,20 @@ jobs:
       - name: Run transport tests
         run: node scripts/rooms.test.mjs
 
+      - name: Run card interaction tests
+        run: node scripts/cards.test.mjs
+
       - name: Publish WebAssembly site
         run: dotnet publish UnoChess.Web -c Release -o publish -p:WasmBuildNative=false
 
-      - name: Set GitHub Pages base path
+      - name: Prepare GitHub Pages assets
         env:
           REPOSITORY_NAME: ${{ github.event.repository.name }}
         run: |
           python3 - <<'PY'
+          import hashlib
           import os
+          import shutil
           from pathlib import Path
 
           index = Path("publish/wwwroot/index.html")
@@ -57,7 +62,16 @@ jobs:
           html = index.read_text()
           if '<base href="/"' not in html:
               raise SystemExit('Expected <base href="/"> in the published index.html')
+          stylesheet = index.parent / "css/app.css"
+          version = hashlib.sha256(stylesheet.read_bytes()).hexdigest()[:16]
+          versioned_stylesheet = stylesheet.with_name(f"app.{version}.css")
+          shutil.copyfile(stylesheet, versioned_stylesheet)
+          if 'href="css/app.css"' not in html:
+              raise SystemExit('Expected unversioned stylesheet in the published index.html')
+          html = html.replace('href="css/app.css"', f'href="css/{versioned_stylesheet.name}"', 1)
           index.write_text(html.replace('<base href="/"', f'<base href="{base}"', 1))
+          # Let Blazor handle direct visits to routes such as /rules on Pages.
+          shutil.copyfile(index, index.with_name("404.html"))
           Path("publish/wwwroot/.nojekyll").touch()
           PY
 

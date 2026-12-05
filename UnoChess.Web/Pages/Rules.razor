@@ -1,0 +1,83 @@
+@page "/rules"
+
+<PageTitle>Rules — Uno Chess</PageTitle>
+<div class="app-shell">
+    <header class="site-header">
+        <Brand />
+        <nav class="header-actions" aria-label="Main navigation">
+            <a class="text-button" href="./">Back to game</a>
+        </nav>
+    </header>
+
+    <main class="rules-page">
+        <h1>Rules</h1>
+
+        <section class="rules-section" aria-labelledby="setup-heading">
+            <h2 id="setup-heading">Setup</h2>
+            <p>Two players start with five cards each from a finite 108-card deck. The chessboard starts in its standard position. The room creator plays White first. A number card starts the discard pile.</p>
+        </section>
+
+        <section class="rules-section" aria-labelledby="turn-heading">
+            <h2 id="turn-heading">Your turn</h2>
+            <ol>
+                <li>Play a card matching the discard's active color, number, or action symbol. Wild cards match any color and let you choose the active color.</li>
+                <li>Make the number of legal chess moves allowed by your card. You may move the same piece more than once.</li>
+                <li>After your moves, the other player takes their turn unless you played Skip.</li>
+            </ol>
+            <p>On a normal turn, if you have no matching card, draw until you find one. Keep every card drawn, play the matching card, and take its normal number of chess moves. You cannot draw while holding a playable card.</p>
+            <p>When the draw pile runs out, shuffle older discards back into it, leaving the top discard in place. Continue drawing until a match is found. If no cards remain to draw or recycle, your turn passes. No new cards are created.</p>
+        </section>
+
+        <section class="rules-section" aria-labelledby="cards-heading">
+            <h2 id="cards-heading">Cards</h2>
+            <table>
+                <thead>
+                    <tr><th scope="col">Card</th><th scope="col">Effect</th><th scope="col">Chess moves</th></tr>
+                </thead>
+                <tbody>
+                    <tr><th scope="row">Number 0–9</th><td>Play the card. A 0 ends your turn without moving a piece.</td><td>Printed number</td></tr>
+                    <tr><th scope="row">Reverse</th><td>Exchange armies and rotate your view 180°. Piece positions and movement directions stay the same.</td><td>1 with your new army</td></tr>
+                    <tr><th scope="row">Skip</th><td>Your opponent misses their next turn, unless you give check.</td><td>1</td></tr>
+                    <tr><th scope="row">Draw 2</th><td>Add two cards to the pending draw penalty.</td><td>1</td></tr>
+                    <tr><th scope="row">Wild</th><td>Choose the active color.</td><td>1</td></tr>
+                    <tr><th scope="row">Wild Draw 4</th><td>Choose the active color and add four cards to the pending draw penalty.</td><td>1</td></tr>
+                </tbody>
+            </table>
+            <p>Action cards match the same action symbol across colors.</p>
+        </section>
+
+        <section class="rules-section" aria-labelledby="stacking-heading">
+            <h2 id="stacking-heading">Stacking draw cards</h2>
+            <p>After a Draw 2 or Wild Draw 4, the next player must stack a matching draw card or accept the accumulated penalty. Each stacked card adds to the total and still gives its player one chess move before the other player responds. Numbers, regular Wilds, Skip, and Reverse cannot be played while a penalty is pending.</p>
+            <ul>
+                <li>A Draw 2 can stack on another Draw 2 in any color.</li>
+                <li>A Wild Draw 4 can stack on either draw card.</li>
+                <li>A Draw 2 can stack on a Wild Draw 4 only if it matches the chosen active color.</li>
+            </ul>
+            <p>Accepting the penalty draws the total, or as many cards as the finite deck can supply, and clears it. You then keep your normal card turn: play a matching card and take its moves, or draw until playable if needed. Accepting does not skip your turn. There is no challenge rule.</p>
+        </section>
+
+        <section class="rules-section" aria-labelledby="chess-heading">
+            <h2 id="chess-heading">Chess rules</h2>
+            <ul>
+                <li>Standard piece movement, castling, en passant, and promotion apply. Every chess move must leave your own king safe. Kings cannot be captured.</li>
+                <li>Giving check ends your move sequence immediately, even if moves remain. Your opponent gets a turn to respond; check overrides Skip.</li>
+                <li>If Reverse gives your opponent an army already in check, your sequence ends immediately so they can respond.</li>
+                <li>A move sequence also ends if your army has no legal moves.</li>
+                <li>A 0 card or exhausting all drawable cards without a match can pass your turn while in check. Your next chess move must still resolve check.</li>
+                <li>En passant is available only on the immediately following chess move, including within one player's move sequence. Card actions alone do not consume it.</li>
+            </ul>
+        </section>
+
+        <section class="rules-section" aria-labelledby="winning-heading">
+            <h2 id="winning-heading">Winning and draws</h2>
+            <p>You win by checkmating your opponent's current army or playing your last card. Playing your last card wins immediately, before its action effect or chess moves. You do not need to call “UNO.”</p>
+            <p>Stalemate is a draw. Automatic draws for repetition, fifty moves, or insufficient material are not implemented. There are no scoring rounds.</p>
+        </section>
+
+        <section class="rules-section" aria-labelledby="rooms-heading">
+            <h2 id="rooms-heading">Playing with a friend</h2>
+            <p>Create a room and share its code or invite link. Keep both tabs open during the game; closing or refreshing the host's tab ends the room. For local play, pass the device between turns and reveal your hand when ready.</p>
+        </section>
+    </main>
+</div>

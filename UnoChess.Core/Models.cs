@@ -59,6 +59,7 @@ public sealed class GameView
     public int CurrentPlayer { get; set; }
     public PieceColor[] PlayerColors { get; set; } = [PieceColor.White, PieceColor.Black];
     public int MovesRemaining { get; set; }
+    public int PendingDrawCount { get; set; }
     public string Phase { get; set; } = "card";
     public int? Winner { get; set; }
     public string? Result { get; set; }
@@ -79,6 +80,7 @@ internal sealed class GameFixture
     public int CurrentPlayer { get; init; }
     public PieceColor[] PlayerColors { get; init; } = [PieceColor.White, PieceColor.Black];
     public int MovesRemaining { get; init; }
+    public int PendingDrawCount { get; init; }
     public string Phase { get; init; } = "card";
     public bool SkipOpponent { get; init; }
 }

@@ -241,24 +241,201 @@ var tests = new (string Name, Action Run)[]
         Equal(0, game.ViewFor(0).CurrentPlayer);
         Equal("card", game.ViewFor(0).Phase);
     }),
-    ("Draw Two adds two cards without skipping the opponent", () =>
+    ("Draw Two waits for a response and accepting it does not skip the opponent", () =>
     {
         var draw = Card(CardColor.Red, CardKind.DrawTwo);
-        var game = Game([draw, Card(CardColor.Blue, 1)], drawPile: [Card(CardColor.Green, 7), Card(CardColor.Yellow, 8)]);
+        var response = Card(CardColor.Red, 3);
+        var game = Game([draw, Card(CardColor.Blue, 1)],
+            opponentHand: [response, Card(CardColor.Yellow, 8)],
+            drawPile: [Card(CardColor.Green, 7), Card(CardColor.Yellow, 8)]);
         Accepted(game, 0, Play(draw));
-        Equal(4, game.ViewFor(1).Hand.Count);
+        Equal(2, game.ViewFor(1).Hand.Count);
+        Equal(2, game.ViewFor(0).PendingDrawCount);
+        Equal(2, game.ViewFor(1).PendingDrawCount);
         Equal(1, game.ViewFor(0).MovesRemaining);
+        RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
         Accepted(game, 0, MoveAction("e2", "e3"));
         Equal(1, game.ViewFor(0).CurrentPlayer);
+        Accepted(game, 1, new GameAction { Kind = "draw" });
+        Equal(4, game.ViewFor(1).Hand.Count);
+        Equal(0, game.ViewFor(1).PendingDrawCount);
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("card", game.ViewFor(1).Phase);
+        Accepted(game, 1, Play(response));
+        Equal(3, game.ViewFor(1).MovesRemaining);
+        Accepted(game, 1, MoveAction("e7", "e6"));
+        Equal(2, game.ViewFor(1).MovesRemaining);
     }),
-    ("Wild Draw Four adds four cards and sets the chosen color", () =>
+    ("Wild Draw Four leaves a four-card penalty and sets the chosen color", () =>
     {
         var draw = Card(CardColor.Wild, CardKind.WildDrawFour);
         var game = Game([draw, Card(CardColor.Blue, 1)], drawPile: [Card(CardColor.Green, 1), Card(CardColor.Green, 2), Card(CardColor.Green, 3), Card(CardColor.Green, 4)]);
         Accepted(game, 0, Play(draw, CardColor.Yellow));
-        Equal(6, game.ViewFor(1).Hand.Count);
+        Equal(2, game.ViewFor(1).Hand.Count);
+        Equal(4, game.ViewFor(1).PendingDrawCount);
         Equal(CardColor.Yellow, game.ViewFor(0).ActiveColor);
         Equal(1, game.ViewFor(0).MovesRemaining);
+        Accepted(game, 0, MoveAction("e2", "e3"));
+        Accepted(game, 1, new GameAction { Kind = "draw" });
+        Equal(6, game.ViewFor(1).Hand.Count);
+        Equal(0, game.ViewFor(1).PendingDrawCount);
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("card", game.ViewFor(1).Phase);
+    }),
+    ("Mixed draw cards stack across turns and accepting the total starts a fresh penalty", () =>
+    {
+        var redTwo = Card(CardColor.Red, CardKind.DrawTwo);
+        var blueTwo = Card(CardColor.Blue, CardKind.DrawTwo);
+        var greenTwo = Card(CardColor.Green, CardKind.DrawTwo);
+        var yellowTwo = Card(CardColor.Yellow, CardKind.DrawTwo);
+        var firstFour = Card(CardColor.Wild, CardKind.WildDrawFour);
+        var secondFour = Card(CardColor.Wild, CardKind.WildDrawFour);
+        var drawable = Enumerable.Range(0, 20).Select(i => Card(CardColor.Green, i % 10)).ToList();
+        var game = Game([redTwo, firstFour, secondFour, Card(CardColor.Blue, 1)],
+            opponentHand: [blueTwo, greenTwo, yellowTwo], drawPile: drawable);
+        Accepted(game, 0, Play(redTwo));
+        Equal(2, game.ViewFor(0).PendingDrawCount);
+        Accepted(game, 0, MoveAction("e2", "e3"));
+        Accepted(game, 1, Play(blueTwo));
+        Equal(4, game.ViewFor(0).PendingDrawCount);
+        Equal(CardColor.Blue, game.ViewFor(0).ActiveColor);
+        Accepted(game, 1, MoveAction("e7", "e6"));
+        Accepted(game, 0, Play(firstFour, CardColor.Green));
+        Equal(8, game.ViewFor(0).PendingDrawCount);
+        Accepted(game, 0, MoveAction("e3", "e4"));
+        Accepted(game, 1, Play(greenTwo));
+        Equal(10, game.ViewFor(0).PendingDrawCount);
+        Accepted(game, 1, MoveAction("e6", "e5"));
+        Accepted(game, 0, Play(secondFour, CardColor.Yellow));
+        Equal(14, game.ViewFor(1).PendingDrawCount);
+        Equal(1, game.ViewFor(0).Hand.Count);
+        Equal(1, game.ViewFor(1).Hand.Count);
+        Accepted(game, 0, MoveAction("g1", "f3"));
+        var beforeBoard = JsonSerializer.Serialize(game.ViewFor(1).Board);
+        Accepted(game, 1, new GameAction { Kind = "draw" });
+        Equal(15, game.ViewFor(1).Hand.Count);
+        Equal(0, game.ViewFor(1).PendingDrawCount);
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("card", game.ViewFor(1).Phase);
+        Equal(beforeBoard, JsonSerializer.Serialize(game.ViewFor(1).Board));
+        True(game.ViewFor(1).Hand.Select(c => c.Id).ToHashSet().SetEquals(drawable.Take(14).Select(c => c.Id).Append(yellowTwo.Id)));
+        False(game.ViewFor(1).Hand.Any(c => c.Id == drawable[14].Id));
+        Accepted(game, 1, Play(yellowTwo));
+        Equal(2, game.ViewFor(0).PendingDrawCount);
+        Equal(1, game.ViewFor(1).MovesRemaining);
+    }),
+    ("A player may accept a penalty even when holding a matching draw card", () =>
+    {
+        var stackable = Card(CardColor.Blue, CardKind.DrawTwo);
+        var cards = Enumerable.Range(0, 7).Select(i => Card(CardColor.Red, i)).ToList();
+        var game = Game([stackable, Card(CardColor.Red, 9)], drawPile: cards,
+            top: Card(CardColor.Red, CardKind.DrawTwo), pendingDrawCount: 6);
+        Accepted(game, 0, new GameAction { Kind = "draw" });
+        Equal(8, game.ViewFor(0).Hand.Count);
+        Equal(0, game.ViewFor(0).PendingDrawCount);
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("card", game.ViewFor(0).Phase);
+        True(game.ViewFor(0).Hand.Any(c => c.Id == stackable.Id));
+        False(game.ViewFor(0).Hand.Any(c => c.Id == cards[6].Id));
+        RejectedWithoutMutation(game, 0, new GameAction { Kind = "draw" });
+    }),
+    ("Pending penalties reject ordinary cards and wrong-color Draw Two without mutation", () =>
+    {
+        var blocked = new[]
+        {
+            Card(CardColor.Red, 5), Card(CardColor.Red, CardKind.Skip),
+            Card(CardColor.Red, CardKind.Reverse), Card(CardColor.Wild, CardKind.Wild),
+            Card(CardColor.Blue, CardKind.DrawTwo)
+        };
+        var matching = Card(CardColor.Red, CardKind.DrawTwo);
+        var game = Game([.. blocked, matching], top: Card(CardColor.Wild, CardKind.WildDrawFour), pendingDrawCount: 4);
+        foreach (var card in blocked) RejectedWithoutMutation(game, 0, Play(card));
+        RejectedWithoutMutation(game, 0, MoveAction("e2", "e4"));
+        Accepted(game, 0, Play(matching));
+        Equal(6, game.ViewFor(1).PendingDrawCount);
+        Equal(1, game.ViewFor(0).MovesRemaining);
+    }),
+    ("Wild Draw Four stacks on another Wild Draw Four regardless of chosen color", () =>
+    {
+        var four = Card(CardColor.Wild, CardKind.WildDrawFour);
+        var game = Game([four, Card(CardColor.Blue, 1)], top: Card(CardColor.Wild, CardKind.WildDrawFour),
+            activeColor: CardColor.Green, pendingDrawCount: 4);
+        RejectedWithoutMutation(game, 0, Play(four, CardColor.Wild));
+        Accepted(game, 0, Play(four, CardColor.Yellow));
+        Equal(8, game.ViewFor(0).PendingDrawCount);
+        Equal(CardColor.Yellow, game.ViewFor(0).ActiveColor);
+        Equal(2, game.ViewFor(1).Hand.Count);
+    }),
+    ("Accepting a penalty recycles old discards but never draws the top card", () =>
+    {
+        var draw = Card(CardColor.Red, CardKind.DrawTwo);
+        var oldTop = Card(CardColor.Red, 5);
+        var available = Card(CardColor.Yellow, 7);
+        var hostHand = new List<UnoCard> { draw, Card(CardColor.Blue, 1) };
+        var guestHand = new List<UnoCard> { Card(CardColor.Green, 2), Card(CardColor.Yellow, 3) };
+        var originalIds = hostHand.Concat(guestHand).Append(oldTop).Append(available).Select(c => c.Id).ToHashSet();
+        var game = Game(hostHand, opponentHand: guestHand, drawPile: [available], top: oldTop);
+        Accepted(game, 0, Play(draw));
+        Accepted(game, 0, MoveAction("e2", "e3"));
+        Accepted(game, 1, new GameAction { Kind = "draw" });
+        Equal(0, game.ViewFor(1).PendingDrawCount);
+        Equal(4, game.ViewFor(1).Hand.Count);
+        True(game.ViewFor(1).Hand.Any(c => c.Id == available.Id));
+        True(game.ViewFor(1).Hand.Any(c => c.Id == oldTop.Id));
+        Equal(draw.Id, game.ViewFor(1).TopCard.Id);
+        var allCards = game.ViewFor(0).Hand.Concat(game.ViewFor(1).Hand).Append(game.ViewFor(0).TopCard).ToList();
+        Equal(originalIds.Count, allCards.Count);
+        True(originalIds.SetEquals(allCards.Select(c => c.Id)));
+    }),
+    ("An exhausted finite deck settles only available penalty cards without skipping", () =>
+    {
+        foreach (var availableCount in new[] { 0, 1 })
+        {
+            var available = Enumerable.Range(0, availableCount).Select(_ => Card(CardColor.Green, 7)).ToList();
+            var game = Game([Card(CardColor.Red, 3), Card(CardColor.Blue, 1)], drawPile: available,
+                top: Card(CardColor.Red, CardKind.DrawTwo), pendingDrawCount: 6);
+            var beforeBoard = JsonSerializer.Serialize(game.ViewFor(0).Board);
+            Accepted(game, 0, new GameAction { Kind = "draw" });
+            Equal(2 + availableCount, game.ViewFor(0).Hand.Count);
+            Equal(0, game.ViewFor(0).PendingDrawCount);
+            Equal(0, game.ViewFor(0).CurrentPlayer);
+            Equal("card", game.ViewFor(0).Phase);
+            Equal(beforeBoard, JsonSerializer.Serialize(game.ViewFor(0).Board));
+        }
+    }),
+    ("Check yields the turn with its pending penalty and stacking still requires a legal escape", () =>
+    {
+        var first = Card(CardColor.Red, CardKind.DrawTwo);
+        var response = Card(CardColor.Blue, CardKind.DrawTwo);
+        var game = Game([first, Card(CardColor.Blue, 1)], fen: "7k/8/8/8/8/8/R7/K7 w - - 0 1",
+            opponentHand: [response, Card(CardColor.Red, 9)]);
+        Accepted(game, 0, Play(first));
+        Accepted(game, 0, MoveAction("a2", "h2"));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        True(game.ViewFor(1).InCheck);
+        Equal(2, game.ViewFor(1).PendingDrawCount);
+        Accepted(game, 1, Play(response));
+        Equal(4, game.ViewFor(1).PendingDrawCount);
+        RejectedWithoutMutation(game, 1, MoveAction("h8", "h7"));
+        Accepted(game, 1, MoveAction("h8", "g8"));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal(4, game.ViewFor(0).PendingDrawCount);
+    }),
+    ("Only a valid final draw card may win while a penalty is pending", () =>
+    {
+        var plain = Card(CardColor.Red, 3);
+        var blocked = Game([plain], top: Card(CardColor.Red, CardKind.DrawTwo), pendingDrawCount: 2);
+        RejectedWithoutMutation(blocked, 0, Play(plain));
+        foreach (var last in new[] { Card(CardColor.Blue, CardKind.DrawTwo), Card(CardColor.Wild, CardKind.WildDrawFour) })
+        {
+            var game = Game([last], top: Card(CardColor.Red, CardKind.DrawTwo), pendingDrawCount: 6);
+            Accepted(game, 0, Play(last));
+            Equal<int?>(0, game.ViewFor(0).Winner);
+            Equal("finished", game.ViewFor(0).Phase);
+            Equal(0, game.ViewFor(0).PendingDrawCount);
+            Equal(0, game.ViewFor(0).MovesRemaining);
+            Equal(2, game.ViewFor(1).Hand.Count);
+        }
     }),
     ("Exhausting the available cards without a match passes safely", () =>
     {
@@ -474,14 +651,15 @@ internal static class TestSupport
     internal static GameAction Play(UnoCard card, CardColor chosenColor = CardColor.Red) =>
         new() { Kind = "play", CardId = card.Id, ChosenColor = chosenColor };
     internal static UnoGame Game(List<UnoCard> hand, string? fen = null, List<UnoCard>? opponentHand = null,
-        List<UnoCard>? drawPile = null, UnoCard? top = null, CardColor activeColor = CardColor.Red) =>
+        List<UnoCard>? drawPile = null, UnoCard? top = null, CardColor activeColor = CardColor.Red, int pendingDrawCount = 0) =>
         UnoGame.CreateForTesting(new GameFixture
         {
             Fen = fen ?? ChessPosition.InitialFen,
             Hands = [hand, opponentHand ?? [Card(CardColor.Green, 2), Card(CardColor.Yellow, 3)]],
             DrawPile = drawPile ?? [Card(CardColor.Blue, 6), Card(CardColor.Yellow, 7)],
             TopCard = top ?? new UnoCard { Id = 1000, Color = CardColor.Red, Kind = CardKind.Number, Number = 5 },
-            ActiveColor = activeColor
+            ActiveColor = activeColor,
+            PendingDrawCount = pendingDrawCount
         });
     internal static UnoGame GameInMovePhase(string fen, int moves, bool skip = false) =>
         UnoGame.CreateForTesting(new GameFixture

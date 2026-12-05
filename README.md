@@ -13,9 +13,11 @@ A two-player chess variant written in C# and Blazor WebAssembly. Play an UNO-sty
 
 No account, download, or payment is required. A room holds exactly two players. Cards and game state are kept in memory; refreshing or closing the room creator's tab ends that room. Room codes are invitations, so share yours with the person you want to play.
 
+Drag a playable card onto the discard pile, or select it and press **Play card**. The played card is shared before its chess moves. Wild cards open the color picker. On touch screens, drag upward to play or swipe horizontally to browse your hand. The logo returns to the lobby and leaves the current room. The **Rules** link opens the complete reference without leaving the game.
+
 ## Rules
 
-Each player starts with **five cards** from a finite **108-card deck**. The board starts in the standard chess position, with white moving first. A numbered card starts the discard pile.
+Each player starts with **five cards** from the classic finite **108-card deck**: 76 number cards, 24 colored action cards, four Wilds, and four Wild Draw Fours. This matches [Mattel's classic deck](https://service.mattel.com/instruction_sheets/B0001-Eng.pdf); bonus cards from newer 112-card editions are not included. The board starts in the standard chess position, with white moving first. A numbered card starts the discard pile.
 
 On your turn, play a card matching the discard pile's active color, number, or action symbol. Wild cards can be played on any color and let you choose the next active color. After playing a card, make the permitted number of legal chess moves with your current army. You may move the same piece more than once.
 
@@ -24,11 +26,15 @@ On your turn, play a card matching the discard pile's active color, number, or a
 | Number 0–9 | Set the active color and number | Exactly the printed number |
 | Skip | Skip your opponent's next card turn | 1 |
 | Reverse | Rotate your view 180° and exchange control of the white and black armies | 1 with your new army |
-| Draw 2 | Your opponent immediately draws two cards | 1 |
+| Draw 2 | Add two cards to the pending draw penalty | 1 |
 | Wild | Choose the active color | 1 |
-| Wild Draw 4 | Choose the active color; your opponent immediately draws four cards | 1 |
+| Wild Draw 4 | Choose the active color and add four cards to the pending draw penalty | 1 |
 
-If you cannot play a card, draw until you get a playable card. You keep every card drawn. Play the matching card, then take its normal number of chess moves. You cannot draw while holding a playable card. Draw penalties do not skip a turn, cannot be stacked, and have no challenge rule.
+On a normal turn, if you cannot play a card, draw until you get a playable card. You keep every card drawn. Play the matching card, then take its normal number of chess moves. You cannot draw while holding a playable card.
+
+**Draw cards stack.** After a Draw 2 or Wild Draw 4, the next player must stack a matching draw card or accept the accumulated penalty. Each stacked card adds to the total and still gives its player one chess move before the other player responds. A Draw 2 can stack on any Draw 2; a Wild Draw 4 can stack on either draw card; a Draw 2 can stack on a Wild Draw 4 only when it matches the chosen active color. Numbers, regular Wilds, Skip, and Reverse cannot be played while a penalty is pending.
+
+Accepting the penalty draws the total, or as many cards as the finite deck can supply, and clears it. The player then keeps their normal card turn: play a matching card and take its moves, or draw until playable if needed. Accepting does not skip a turn. There is no challenge rule.
 
 When the draw pile runs out, previously played cards are shuffled back into it, keeping the top discard in place. No new cards are created. Drawing continues across this reshuffle until a match is found. If all available cards are exhausted without a match and there are no older discards to recycle, your turn passes.
 
@@ -66,10 +72,11 @@ dotnet run --project UnoChess.Tests -c Release
 dotnet run --project UnoChess.SessionTests -c Release
 ```
 
-With Node.js 20 or later installed, run the JavaScript transport tests:
+With Node.js 20 or later installed, run the JavaScript transport and interaction tests:
 
 ```sh
 node scripts/rooms.test.mjs
+node scripts/cards.test.mjs
 ```
 
 These suites have no test-framework dependencies. They cover chess and card rules, hidden-hand views, session messages, connection lifecycle, and room transport behavior using local fakes. The automated tests do not require a live signaling service or browser.
@@ -84,7 +91,7 @@ The files to host are in `publish/wwwroot`. Serve that directory with a static H
 
 ## GitHub Pages deployment
 
-The repository includes [a deployment workflow](.github/workflows/deploy.yml) that runs all three test suites, publishes the Blazor WebAssembly app, adjusts its base URL for the repository, adds `.nojekyll`, and deploys the static files.
+The repository includes [a deployment workflow](.github/workflows/deploy.yml) that runs all four test suites, publishes the Blazor WebAssembly app, adjusts its base URL for the repository, versions the stylesheet by its contents, adds a `404.html` route fallback and `.nojekyll`, and deploys the static files.
 
 In **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**. Push to `main`, or run **Build, test, and deploy Uno Chess** from the Actions tab. Pull requests build and test without deploying. No hosting secrets or application server are required. This uses GitHub's [custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) support.
 
@@ -105,6 +112,7 @@ The default connection uses the public PeerJS signaling service. Service outages
 - `UnoChess.Tests` — executable rule tests without a test framework dependency.
 - `UnoChess.SessionTests` — C# tests for the multiplayer session and message protocol.
 - `scripts/rooms.test.mjs` — JavaScript tests for the PeerJS connection lifecycle.
+- `scripts/cards.test.mjs` — JavaScript tests for card dragging and the Reverse animation.
 - `.github/workflows/deploy.yml` — test, publish, and GitHub Pages deployment.
 
 The chess piece artwork is by [Cburnett](https://commons.wikimedia.org/wiki/User:Cburnett), used under the 3-clause BSD license. [Asset sources and license](UnoChess.Web/wwwroot/pieces/cburnett/README.md).

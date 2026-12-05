@@ -1,0 +1,27 @@
+@using UnoChess.Web.Services
+@inject GameSession Session
+@inject NavigationManager Navigation
+
+<a class="brand" href="./" @onclick="GoHome" @onclick:preventDefault aria-label="Uno Chess home">
+    <img src="brand.svg" class="brand-mark" width="44" height="44" alt="" aria-hidden="true" />
+    <span>Uno Chess</span>
+</a>
+
+@code {
+    private bool _goingHome;
+
+    private async Task GoHome()
+    {
+        if (_goingHome) return;
+        _goingHome = true;
+        try
+        {
+            if (Session.Busy || Session.HasRoom || Session.View is not null) await Session.Leave();
+            Navigation.NavigateTo(Navigation.BaseUri);
+        }
+        finally
+        {
+            _goingHome = false;
+        }
+    }
+}
