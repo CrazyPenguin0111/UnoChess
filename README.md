@@ -1,6 +1,6 @@
 # Uno Chess
 
-A two-player chess variant written in C# and Blazor WebAssembly. Play an UNO-style card to decide how many chess moves you get, switch armies with Reverse, and win by checkmate or by playing your final card.
+A two-player chess variant written in C# and Blazor WebAssembly. Play an UNO-style card to decide how many chess moves you get, switch armies with Reverse, and win by capturing every opposing piece or by playing your final card.
 
 **[Play Uno Chess](https://CrazyPenguin0111.github.io/UnoChess/)** · [Source](https://github.com/CrazyPenguin0111/UnoChess)
 
@@ -9,7 +9,7 @@ A two-player chess variant written in C# and Blazor WebAssembly. Play an UNO-sty
 1. Open the site and create a room.
 2. Share the invite link or eight-character room code with your friend.
 3. The invite link joins automatically. With a code, your friend opens the site, enters the code, and joins.
-4. Keep both browser tabs open for the entire game. The room creator starts with the white pieces.
+4. Keep both browser tabs open for the entire game. Colors are randomly assigned, and White starts.
 
 No account, download, or payment is required. A room holds exactly two players. Cards and game state are kept in memory; refreshing or closing the room creator's tab ends that room. Room codes are invitations, so share yours with the person you want to play.
 
@@ -17,7 +17,7 @@ Drag a playable card onto the discard pile, or select it and press **Play card**
 
 ## Rules
 
-Each player starts with **five cards** from the classic finite **108-card deck**: 76 number cards, 24 colored action cards, four Wilds, and four Wild Draw Fours. This matches [Mattel's classic deck](https://service.mattel.com/instruction_sheets/B0001-Eng.pdf); bonus cards from newer 112-card editions are not included. The board starts in the standard chess position, with white moving first. A numbered card starts the discard pile.
+Each player starts with **five cards** from the classic finite **108-card deck**: 76 number cards, 24 colored action cards, four Wilds, and four Wild Draw Fours. This matches [Mattel's classic deck](https://service.mattel.com/instruction_sheets/B0001-Eng.pdf); bonus cards from newer 112-card editions are not included. The board starts in the standard chess position. White and Black are **randomly assigned for every game and rematch**, and White moves first. A numbered card starts the discard pile.
 
 On your turn, play a card matching the discard pile's active color, number, or action symbol. Wild cards can be played on any color and let you choose the next active color. After playing a card, make all the permitted legal chess moves with your current army while your opponent waits. The move allowance belongs only to the player who played the card; the next player must play their own card to receive their own moves. You may move the same piece more than once.
 
@@ -38,20 +38,18 @@ Accepting the penalty draws the total, or as many cards as the finite deck can s
 
 When the draw pile runs out, previously played cards are shuffled back into it, keeping the top discard in place. No new cards are created. Drawing continues across this reshuffle until a match is found. If all available cards are exhausted without a match and there are no older discards to recycle, your turn passes.
 
-You win **immediately when you play your last card**, before its chess moves or action effect, or when you **checkmate** the opponent's current army. Stalemate is a draw.
+You win **immediately when you play your last card**, before its chess moves or action effect, or when you **capture every piece in the opponent's current army, including all pawns**. Capturing only the king does not win.
 
 ### Chess and variant details
 
-- Standard piece movement, castling, en passant, and promotion apply. Kings cannot be captured. Every chess move must leave your own king safe.
-- Giving check does not end your move sequence or cancel Skip. Finish your remaining moves; your opponent responds on their own turn. Checkmate ends the game immediately, even with moves remaining.
-- If your army runs out of legal moves during a sequence, that sequence ends early.
-- Reverse exchanges players' armies, not the physical locations or movement directions of the pieces. You take the card's move with your new army even if the opponent's new army is in check.
-- A 0 card gives zero moves and ends the turn. Exhausting all drawable cards without a match also passes. These card-only turns are permitted while in check; any subsequent chess move must resolve that check.
+- Pieces keep their standard movement, including en passant and promotion. Kings move one square and can be captured like other pieces. There is no check, checkmate, or king-safety restriction.
+- Castling requires an unmoved king and rook in their starting positions with an empty path. Attacked squares do not prevent it.
+- If your army runs out of legal moves during a sequence, that sequence ends. The game continues with the next card turn, following Skip if it was played.
+- Reverse exchanges players' armies, not the physical locations or movement directions of the pieces. You take the card's move with your new army.
+- A 0 card gives zero moves and ends the turn. Exhausting all drawable cards without a match also passes.
 - En passant is available only on the immediately following chess move, even when one player has several moves in a row. Card actions alone do not consume it.
-- Action cards match an identical symbol across colors. Wild Draw 4 is always playable. There is no requirement to call “UNO,” and there are no scoring rounds.
-- Automatic fifty-move, threefold-repetition, and insufficient-material draws are not implemented. You can leave and start another room by agreement.
-
-The one-move action cards and card-only turns in check fill in cases not specified by the original variant idea.
+- Action cards match an identical symbol across colors. Wild Draw 4 is always playable. There is no requirement to call “UNO.”
+- There are no automatic draws or scoring rounds. You can leave and start another room by agreement.
 
 ## Run locally
 

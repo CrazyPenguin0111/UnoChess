@@ -35,7 +35,10 @@ public sealed class UnoGame
         _discard.Add(_drawPile[initialIndex]);
         _drawPile.RemoveAt(initialIndex);
         _activeColor = TopCard.Color;
-        AddLog("Game started. Player 1 controls White and plays first.");
+        var whitePlayer = _random?.Next(2) ?? RandomNumberGenerator.GetInt32(2);
+        _playerColors = whitePlayer == 0 ? [PieceColor.White, PieceColor.Black] : [PieceColor.Black, PieceColor.White];
+        _currentPlayer = whitePlayer;
+        AddLog($"Game started. Player {whitePlayer + 1} controls White and plays first.");
     }
 
     private UnoCard TopCard => _discard[^1];
@@ -57,7 +60,7 @@ public sealed class UnoGame
             Phase = _phase,
             Winner = _winner,
             Result = _result,
-            InCheck = _position.InCheck(_playerColors[_currentPlayer]),
+            InCheck = false,
             Revision = _revision,
             Log = [.. _log],
             LegalMoves = _phase == "move" && player == _currentPlayer ? _position.LegalMoves(_playerColors[player]) : [],
@@ -120,7 +123,11 @@ public sealed class UnoGame
         else
         {
             _phase = "move";
-            EvaluateCurrentPlayer();
+            if (_position.LegalMoves(_playerColors[_currentPlayer]).Count == 0)
+            {
+                AddLog($"Player {_currentPlayer + 1} has no legal chess moves. Their move sequence ends.");
+                EndTurn();
+            }
         }
         return Ok();
     }
@@ -169,7 +176,7 @@ public sealed class UnoGame
             return Fail("A pawn can promote to a queen, rook, bishop or knight.");
         var move = _position.LegalMoves(_playerColors[_currentPlayer]).FirstOrDefault(m =>
             m.From == action.From && m.To == action.To && m.Promotion == action.Promotion);
-        if (move is null) return Fail("That move is not legal. Your king must remain safe.");
+        if (move is null) return Fail("That move is not legal for your army.");
         var color = _playerColors[_currentPlayer];
         var wasPromotion = _position.Board[move.From]!.Kind == PieceKind.Pawn && move.To / 8 is 0 or 7;
         _position.Apply(move);
@@ -177,14 +184,10 @@ public sealed class UnoGame
         _movesRemaining--;
         AddLog($"{color}: {Square(move.From)} → {Square(move.To)}{(wasPromotion ? $" = {move.Promotion}" : "")}.");
         var opponentColor = _playerColors[1 - _currentPlayer];
-        if (_position.InCheck(opponentColor))
+        if (!_position.Board.Any(piece => piece?.Color == opponentColor))
         {
-            if (_position.LegalMoves(opponentColor).Count == 0)
-            {
-                Finish(_currentPlayer, $"Player {_currentPlayer + 1} wins by checkmate!");
-                return Ok();
-            }
-            AddLog($"{opponentColor} is in check.");
+            Finish(_currentPlayer, $"Player {_currentPlayer + 1} wins by capturing every opposing chess piece!");
+            return Ok();
         }
         if (_movesRemaining == 0) EndTurn();
         else if (_position.LegalMoves(color).Count == 0)
@@ -211,16 +214,6 @@ public sealed class UnoGame
         _skipOpponent = false;
         _movesRemaining = 0;
         _phase = "card";
-        EvaluateCurrentPlayer();
-    }
-
-    private void EvaluateCurrentPlayer()
-    {
-        var color = _playerColors[_currentPlayer];
-        if (_position.LegalMoves(color).Count != 0) return;
-        if (_position.InCheck(color))
-            Finish(1 - _currentPlayer, $"Player {2 - _currentPlayer} wins by checkmate!");
-        else Finish(null, "Draw by stalemate.");
     }
 
     private void Finish(int? winner, string result)

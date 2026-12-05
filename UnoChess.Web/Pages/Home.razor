@@ -124,8 +124,7 @@
                             var col = square % 8;
                             var legal = IsDestination(square);
                             var last = view.LastMove is { } lm && (lm.From == square || lm.To == square);
-                            var check = view.InCheck && piece?.Kind == PieceKind.King && piece.Color == view.PlayerColors[view.CurrentPlayer];
-                            <button class="board-square @((row + col) % 2 == 0 ? "square-light" : "square-dark") @(_selectedSquare == square ? "square-selected" : "") @(legal ? "square-legal" : "") @(last ? "square-last" : "") @(check ? "square-check" : "")" aria-label="@SquareLabel(square, piece, legal)" aria-pressed="@(_selectedSquare == square)" @onclick="() => SelectSquare(square)" disabled="@(!CanMove || _privacyCurtain)">
+                            <button class="board-square @((row + col) % 2 == 0 ? "square-light" : "square-dark") @(_selectedSquare == square ? "square-selected" : "") @(legal ? "square-legal" : "") @(last ? "square-last" : "")" aria-label="@SquareLabel(square, piece, legal)" aria-pressed="@(_selectedSquare == square)" @onclick="() => SelectSquare(square)" disabled="@(!CanMove || _privacyCurtain)">
                                 @if (display % 8 == 0) { <span class="rank-label">@(8 - row)</span> }
                                 @if (display / 8 == 7) { <span class="file-label">@((char)('a' + col))</span> }
                                 @if (piece is not null) { <ChessPiece Piece="piece" /> }
@@ -170,7 +169,6 @@
                         {
                             <button class="button button-primary full-width" disabled="@(Session.Busy || !Session.Connected)" @onclick="Rematch">Play again</button>
                         }
-                        @if (view.InCheck && view.Phase != "finished") { <div class="check-notice">Check</div> }
                     </section>
                     <section class="activity-panel">
                         <div class="section-label">MOVE HISTORY</div>
@@ -340,7 +338,7 @@
         if (_disposed) return;
         if (Session.View is { } view)
         {
-            if (_previousView is { } previous && _previousSeat == Session.Seat
+            if (_previousView is { } previous && _previousSeat == Session.Seat && view.Revision > previous.Revision
                 && previous.PlayerColors[0] != view.PlayerColors[0] && view.TopCard.Kind == CardKind.Reverse)
             {
                 _rotationVersion++;

@@ -14,6 +14,7 @@ var guestRuntime = new FakeRuntime();
 await using var host = new GameSession(hostRuntime, new FakeNavigation());
 await using var guest = new GameSession(guestRuntime, new FakeNavigation());
 await host.CreateRoom();
+SetSessionGame(host, FindGame((hostView, _) => hostView.CurrentPlayer == 0));
 Check(host.IsHost && host.RoomCode == "ABCDEFGH" && host.View is null, "Host waits for guest before exposing playable match");
 await guest.JoinRoom("abcd-efgh");
 Check(!guest.IsHost && guest.Seat == 1 && guest.RoomCode == "ABCDEFGH", "Guest normalizes code and receives fixed seat");
@@ -22,6 +23,9 @@ await host.OnConnected();
 var firstSnapshot = hostRuntime.Module.Sent.Last();
 await guest.OnMessage(firstSnapshot);
 Check(host.View!.Hand.Count == 5 && guest.View!.Hand.Count == 5, "JSON state roundtrip deals five cards to each browser");
+Check(host.Seat == 0 && guest.Seat == 1 && host.View.PlayerColors.SequenceEqual(guest.View!.PlayerColors) &&
+    host.View.PlayerColors[host.View.CurrentPlayer] == PieceColor.White && guest.View.CurrentPlayer == host.View.CurrentPlayer,
+    "Both browsers receive the same initial army assignment and White moves first without changing network seats");
 Check(!host.View.Hand.Select(c => c.Id).Intersect(guest.View!.Hand.Select(c => c.Id)).Any(), "Guest receives its own hand, with no host cards");
 Check(!firstSnapshot.Contains("drawPile", StringComparison.OrdinalIgnoreCase), "Snapshot does not contain draw pile");
 var legacySnapshot = JsonNode.Parse(firstSnapshot)!;
@@ -55,7 +59,9 @@ await host.OnDisconnected();
 await host.Submit(new GameAction { Kind = "draw" });
 Check(host.View.Revision == before, "Disconnected matches cannot advance");
 await host.StartLocal();
-Check(host.IsLocal && host.Connected && host.View!.Hand.Count == 5, "Pass-and-play starts without signaling");
+Check(host.IsLocal && host.Connected && host.View!.Hand.Count == 5 &&
+    host.View.CurrentPlayer == host.Seat && host.View.PlayerColors[host.Seat] == PieceColor.White,
+    "Pass-and-play starts without signaling and reveals the player assigned White");
 await host.Leave();
 Check(host.View is null && !host.HasRoom && !host.Connected, "Leaving clears room and private game state");
 var delayedRuntime = new FakeRuntime();
@@ -216,6 +222,7 @@ while (matchHost.View!.Phase != "finished" && actions++ < 1000)
     everyStateSynchronized &= matchHost.View.Revision == previousRevision + 1 &&
         matchGuest.View!.Revision == matchHost.View.Revision && !matchGuest.Busy &&
         matchGuest.View.CurrentPlayer == matchHost.View.CurrentPlayer &&
+        matchGuest.View.PlayerColors.SequenceEqual(matchHost.View.PlayerColors) &&
         matchGuest.View.Phase == matchHost.View.Phase &&
         matchGuest.View.PendingDrawCount == matchHost.View.PendingDrawCount &&
         matchGuest.View.HandCounts.SequenceEqual(matchHost.View.HandCounts) &&
@@ -245,6 +252,12 @@ Check(matchHost.View.Hand.Count == 5 && matchGuest.View.Hand.Count == 5 &&
     matchHost.View.HandCounts.SequenceEqual(new[] { 5, 5 }) && matchGuest.View.HandCounts.SequenceEqual(new[] { 5, 5 }) &&
     !matchHost.View.Hand.Select(c => c.Id).Intersect(matchGuest.View.Hand.Select(c => c.Id)).Any(),
     "Rematch deals five private, distinct cards to each player");
+Check(matchHost.Seat == 0 && matchGuest.Seat == 1 &&
+    matchHost.View.PlayerColors.SequenceEqual(matchGuest.View.PlayerColors) &&
+    matchHost.View.CurrentPlayer == matchGuest.View.CurrentPlayer &&
+    matchHost.View.PlayerColors[matchHost.View.CurrentPlayer] == PieceColor.White &&
+    matchHost.View.PlayerColors.Distinct().Count() == 2,
+    "Rematch synchronizes a fresh White-first assignment while preserving host and guest seats");
 var rematchSnapshot = JsonSerializer.Serialize(matchHost.View, options);
 await matchHost.OnMessage(JsonSerializer.Serialize(new { version = 1, type = "action", gameId = originalGameId, revision = 0, action = new GameAction { Kind = "draw" } }, options));
 Check(JsonSerializer.Serialize(matchHost.View, options) == rematchSnapshot, "A delayed command from the previous game cannot change the rematch");
@@ -258,6 +271,7 @@ for (var seed = 0; seed < 10000 && stackGame is null; seed++)
     var candidate = new UnoGame(seed);
     var candidateHost = candidate.ViewFor(0);
     var candidateGuest = candidate.ViewFor(1);
+    if (candidateHost.CurrentPlayer != 0) continue;
     var drawTwo = candidateHost.Hand.FirstOrDefault(c => c.Kind == CardKind.DrawTwo && Match(c, candidateHost));
     var drawFour = candidateGuest.Hand.FirstOrDefault(c => c.Kind == CardKind.WildDrawFour);
     var ordinaryHost = candidateHost.Hand.FirstOrDefault(c => c.Kind == CardKind.Number && c.Number > 0);
@@ -347,6 +361,7 @@ for (var seed = 0; seed < 10000 && sequenceGame is null; seed++)
 {
     var candidate = new UnoGame(seed);
     var candidateHost = candidate.ViewFor(0);
+    if (candidateHost.CurrentPlayer != 0) continue;
     var three = candidateHost.Hand.FirstOrDefault(c => c.Kind == CardKind.Number && c.Number == 3 && Match(c, candidateHost));
     var two = three is null ? null : candidate.ViewFor(1).Hand.FirstOrDefault(c =>
         c.Kind == CardKind.Number && c.Number == 2 && c.Color == three.Color);
@@ -465,8 +480,129 @@ for (var move = 0; move < 2; move++)
     await SequenceAction(sequenceGuest, new GameAction { Kind = "move", From = 8 + move, To = 16 + move });
     await CheckSequence(move == 0 ? 1 : 0, move == 0 ? "move" : "card", 1 - move, $"Guest chess move {move + 1}");
 }
+
+// Exercise the opposite army assignment through real session messages. The guest
+// opens with two White moves; the host then reverses armies without swapping hands.
+var guestWhiteGame = FindGame((hostView, guestView) =>
+    guestView.CurrentPlayer == 1 && guestView.Hand.Any(card =>
+        card.Kind == CardKind.Number && card.Number == 2 && Match(card, guestView) &&
+        hostView.Hand.Any(reply => reply.Kind == CardKind.Reverse && reply.Color == card.Color)));
+var guestWhiteInitial = guestWhiteGame.ViewFor(1);
+var openingTwo = guestWhiteInitial.Hand.First(card => card.Kind == CardKind.Number && card.Number == 2 && Match(card, guestWhiteInitial) &&
+    guestWhiteGame.ViewFor(0).Hand.Any(reply => reply.Kind == CardKind.Reverse && reply.Color == card.Color));
+var hostReverse = guestWhiteGame.ViewFor(0).Hand.First(card => card.Kind == CardKind.Reverse && card.Color == openingTwo.Color);
+var colorsHostRuntime = new FakeRuntime();
+var colorsGuestRuntime = new FakeRuntime();
+await using var colorsHost = new GameSession(colorsHostRuntime, new FakeNavigation());
+await using var colorsGuest = new GameSession(colorsGuestRuntime, new FakeNavigation());
+await colorsHost.CreateRoom();
+SetSessionGame(colorsHost, guestWhiteGame);
+await colorsGuest.JoinRoom(colorsHost.RoomCode);
+await colorsGuest.OnConnected();
+await colorsHost.OnConnected();
+int colorsHostRead = 0, colorsGuestRead = 0;
+async Task RelayColors()
+{
+    var messages = 0;
+    while (colorsHostRead < colorsHostRuntime.Module.Sent.Count || colorsGuestRead < colorsGuestRuntime.Module.Sent.Count)
+    {
+        if (++messages > 100) throw new Exception("Army assignment relay entered a loop.");
+        if (colorsHostRead < colorsHostRuntime.Module.Sent.Count)
+            await colorsGuest.OnMessage(colorsHostRuntime.Module.Sent[colorsHostRead++]);
+        if (colorsGuestRead < colorsGuestRuntime.Module.Sent.Count)
+            await colorsHost.OnMessage(colorsGuestRuntime.Module.Sent[colorsGuestRead++]);
+    }
+}
+async Task ColorsAction(GameSession actor, GameAction action)
+{
+    await actor.Submit(action);
+    await RelayColors();
+    if (actor.Error is not null) throw new Exception($"Army assignment action failed: {actor.Error}");
+}
+async Task RejectHostDuringGuestTurn(string step)
+{
+    var savedHost = JsonSerializer.Serialize(colorsHost.View, options);
+    var savedGuest = JsonSerializer.Serialize(colorsGuest.View, options);
+    var savedMessages = (colorsHostRuntime.Module.Sent.Count, colorsGuestRuntime.Module.Sent.Count);
+    foreach (var action in new[]
+    {
+        new GameAction { Kind = "play", CardId = hostReverse.Id },
+        new GameAction { Kind = "draw" },
+        new GameAction { Kind = "move", From = 8, To = 16 },
+        new GameAction { Kind = "move", From = 48, To = 40 }
+    })
+    {
+        await colorsHost.Submit(action);
+        await RelayColors();
+        if (colorsHost.Error != "Wait for your turn." || colorsHost.Busy ||
+            JsonSerializer.Serialize(colorsHost.View, options) != savedHost ||
+            JsonSerializer.Serialize(colorsGuest.View, options) != savedGuest ||
+            (colorsHostRuntime.Module.Sent.Count, colorsGuestRuntime.Module.Sent.Count) != savedMessages)
+            throw new Exception($"{step}: host acted while the guest's sequence was active.");
+    }
+    Check(true, $"{step}: the host cannot play, draw or move either army during the guest's turn");
+}
+await RelayColors();
+Check(colorsHost.IsHost && !colorsGuest.IsHost && colorsHost.Seat == 0 && colorsGuest.Seat == 1 &&
+    colorsHost.View!.CurrentPlayer == 1 && colorsGuest.View!.CurrentPlayer == 1 &&
+    colorsHost.View.PlayerColors.SequenceEqual(new[] { PieceColor.Black, PieceColor.White }) &&
+    colorsGuest.View.PlayerColors.SequenceEqual(colorsHost.View.PlayerColors),
+    "A guest assigned White starts the game while the host remains the authoritative seat zero");
+await RejectHostDuringGuestTurn("Guest White opening card turn");
+await ColorsAction(colorsGuest, new GameAction { Kind = "play", CardId = openingTwo.Id });
+Check(colorsGuest.View!.MovesRemaining == 2 && colorsHost.View!.MovesRemaining == 2 &&
+    colorsGuest.View.LegalMoves.Count > 0 && colorsGuest.View.LegalMoves.All(move => colorsGuest.View.Board[move.From]?.Color == PieceColor.White) &&
+    colorsHost.View.LegalMoves.Count == 0,
+    "Only the guest receives White's legal moves and the opening card's two-move allowance");
+await RejectHostDuringGuestTurn("Guest White two-move sequence");
+var beforeWrongArmy = JsonSerializer.Serialize(colorsGuest.View, options);
+await colorsGuest.Submit(new GameAction { Kind = "move", From = 8, To = 16 });
+await RelayColors();
+Check(colorsGuest.Error is not null && !colorsGuest.Busy && JsonSerializer.Serialize(colorsGuest.View, options) == beforeWrongArmy,
+    "A guest assigned White cannot move a Black pawn even during its own sequence");
+await ColorsAction(colorsGuest, new GameAction { Kind = "move", From = 48, To = 40 });
+Check(colorsGuest.View!.CurrentPlayer == 1 && colorsHost.View!.CurrentPlayer == 1 &&
+    colorsGuest.View.MovesRemaining == 1 && colorsHost.View.MovesRemaining == 1,
+    "The guest retains the turn and one remaining move after its first White move");
+await RejectHostDuringGuestTurn("Guest White remaining move");
+await ColorsAction(colorsGuest, new GameAction { Kind = "move", From = 49, To = 41 });
+Check(colorsHost.View!.CurrentPlayer == 0 && colorsGuest.View!.CurrentPlayer == 0 &&
+    colorsHost.View.Phase == "card" && colorsGuest.View.Phase == "card" && colorsHost.View.MovesRemaining == 0,
+    "The host's card turn begins only after both guest White moves are complete");
+var guestHandBeforeReverse = JsonSerializer.Serialize(colorsGuest.View.Hand, options);
+var expectedHostHand = colorsHost.View.Hand.Where(card => card.Id != hostReverse.Id).Select(card => card.Id).ToArray();
+var boardBeforeReverse = JsonSerializer.Serialize(colorsHost.View.Board, options);
+await ColorsAction(colorsHost, new GameAction { Kind = "play", CardId = hostReverse.Id });
+Check(colorsHost.Seat == 0 && colorsGuest.Seat == 1 && colorsHost.View!.CurrentPlayer == 0 && colorsGuest.View!.CurrentPlayer == 0 &&
+    colorsHost.View.PlayerColors.SequenceEqual(new[] { PieceColor.White, PieceColor.Black }) &&
+    colorsGuest.View.PlayerColors.SequenceEqual(colorsHost.View.PlayerColors) && colorsHost.View.MovesRemaining == 1,
+    "Reverse swaps assigned armies in both views without changing seats or transferring the acting turn");
+Check(JsonSerializer.Serialize(colorsGuest.View.Hand, options) == guestHandBeforeReverse &&
+    colorsHost.View.Hand.Select(card => card.Id).SequenceEqual(expectedHostHand) &&
+    !colorsHost.View.Hand.Select(card => card.Id).Intersect(colorsGuest.View.Hand.Select(card => card.Id)).Any() &&
+    JsonSerializer.Serialize(colorsHost.View.Board, options) == boardBeforeReverse,
+    "Reverse preserves both private hands and physical board positions while consuming only the played card");
+Check(colorsHost.View.LegalMoves.Count > 0 &&
+    colorsHost.View.LegalMoves.All(move => colorsHost.View.Board[move.From]?.Color == PieceColor.White) && colorsGuest.View.LegalMoves.Count == 0,
+    "After Reverse the host can move its new White army while the guest has no legal moves");
+var reverseMove = colorsHost.View.LegalMoves.First();
+await ColorsAction(colorsHost, new GameAction { Kind = "move", From = reverseMove.From, To = reverseMove.To, Promotion = reverseMove.Promotion });
+Check(colorsHost.View.CurrentPlayer == 1 && colorsGuest.View.CurrentPlayer == 1 && colorsGuest.View.PlayerColors[1] == PieceColor.Black &&
+    colorsHost.View.Revision == colorsGuest.View.Revision && colorsGuest.View.Phase == "card",
+    "After the Reverse move, the guest keeps its own seat and receives the next turn with Black");
 Console.WriteLine($"{passed} session checks passed.");
 
+static void SetSessionGame(GameSession session, UnoGame game) =>
+    typeof(GameSession).GetField("game", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(session, game);
+static UnoGame FindGame(Func<GameView, GameView, bool> matches)
+{
+    for (var seed = 0; seed < 10000; seed++)
+    {
+        var game = new UnoGame(seed);
+        if (matches(game.ViewFor(0), game.ViewFor(1))) return game;
+    }
+    throw new Exception("Could not find a deterministic deal with the requested army assignment and cards.");
+}
 static bool Match(UnoCard card, GameView view) =>
     (view.PendingDrawCount == 0 || card.Kind is CardKind.DrawTwo or CardKind.WildDrawFour) &&
     (card.Kind is CardKind.Wild or CardKind.WildDrawFour || card.Color == view.ActiveColor ||

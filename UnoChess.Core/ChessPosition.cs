@@ -45,8 +45,8 @@ internal sealed class ChessPosition
             position._enPassant = ('8' - parts[3][1]) * 8 + parts[3][0] - 'a';
         }
         foreach (var color in Enum.GetValues<PieceColor>())
-            if (position.Board.Count(p => p is { Kind: PieceKind.King } && p.Color == color) != 1)
-                throw new ArgumentException("Each side must have exactly one king.", nameof(fen));
+            if (position.Board.Count(p => p is { Kind: PieceKind.King } && p.Color == color) > 1)
+                throw new ArgumentException("An army cannot have more than one king.", nameof(fen));
         return position;
     }
 
@@ -61,54 +61,9 @@ internal sealed class ChessPosition
         for (var from = 0; from < 64; from++)
         {
             if (Board[from] is not { } piece || piece.Color != color) continue;
-            foreach (var move in PseudoMoves(from, piece))
-            {
-                var next = Copy();
-                next.Apply(move);
-                if (!next.InCheck(color)) legal.Add(move);
-            }
+            legal.AddRange(PseudoMoves(from, piece));
         }
         return legal;
-    }
-
-    internal bool InCheck(PieceColor color)
-    {
-        var king = Array.FindIndex(Board, p => p is { Kind: PieceKind.King } && p.Color == color);
-        return king < 0 || IsAttacked(king, Opposite(color));
-    }
-
-    private bool IsAttacked(int square, PieceColor by)
-    {
-        var row = square / 8;
-        var col = square % 8;
-        var pawnRow = row + (by == PieceColor.White ? 1 : -1);
-        foreach (var dc in new[] { -1, 1 })
-            if (Inside(pawnRow, col + dc) && Board[pawnRow * 8 + col + dc] is { Kind: PieceKind.Pawn } pawn && pawn.Color == by)
-                return true;
-        foreach (var step in KnightSteps)
-            if (Inside(row + step.R, col + step.C) && Board[(row + step.R) * 8 + col + step.C] is { Kind: PieceKind.Knight } knight && knight.Color == by)
-                return true;
-        foreach (var step in Diagonals.Concat(Straights))
-        {
-            var r = row + step.R;
-            var c = col + step.C;
-            var distance = 1;
-            while (Inside(r, c))
-            {
-                if (Board[r * 8 + c] is { } p)
-                {
-                    if (p.Color == by && (p.Kind == PieceKind.Queen ||
-                        (distance == 1 && p.Kind == PieceKind.King) ||
-                        (step.R != 0 && step.C != 0 && p.Kind == PieceKind.Bishop) ||
-                        ((step.R == 0 || step.C == 0) && p.Kind == PieceKind.Rook))) return true;
-                    break;
-                }
-                r += step.R;
-                c += step.C;
-                distance++;
-            }
-        }
-        return false;
     }
 
     private IEnumerable<ChessMove> PseudoMoves(int from, Piece piece)
@@ -132,7 +87,7 @@ internal sealed class ChessPosition
                 var to = nextRow * 8 + col + dc;
                 var victim = Board[to];
                 var enPassantPawn = Board[row * 8 + col + dc];
-                if ((victim is not null && victim.Color != piece.Color && victim.Kind != PieceKind.King) ||
+                if ((victim is not null && victim.Color != piece.Color) ||
                     (to == _enPassant && victim is null && enPassantPawn is { Kind: PieceKind.Pawn } && enPassantPawn.Color != piece.Color))
                     foreach (var move in PawnMoves(from, to)) yield return move;
             }
@@ -185,21 +140,18 @@ internal sealed class ChessPosition
     private IEnumerable<ChessMove> CastleMoves(int from, PieceColor color)
     {
         var home = color == PieceColor.White ? 60 : 4;
-        if (from != home || InCheck(color)) yield break;
-        var enemy = Opposite(color);
+        if (from != home) yield break;
         if (_castling.Contains(color == PieceColor.White ? 'K' : 'k') &&
             Board[home + 3] is { Kind: PieceKind.Rook } kingRook && kingRook.Color == color &&
-            Board[home + 1] is null && Board[home + 2] is null &&
-            !IsAttacked(home + 1, enemy) && !IsAttacked(home + 2, enemy))
+            Board[home + 1] is null && Board[home + 2] is null)
             yield return new ChessMove { From = home, To = home + 2 };
         if (_castling.Contains(color == PieceColor.White ? 'Q' : 'q') &&
             Board[home - 4] is { Kind: PieceKind.Rook } queenRook && queenRook.Color == color &&
-            Board[home - 1] is null && Board[home - 2] is null && Board[home - 3] is null &&
-            !IsAttacked(home - 1, enemy) && !IsAttacked(home - 2, enemy))
+            Board[home - 1] is null && Board[home - 2] is null && Board[home - 3] is null)
             yield return new ChessMove { From = home, To = home - 2 };
     }
 
-    private bool CanOccupy(int square, PieceColor color) => Board[square] is null || (Board[square]!.Color != color && Board[square]!.Kind != PieceKind.King);
+    private bool CanOccupy(int square, PieceColor color) => Board[square] is null || Board[square]!.Color != color;
     private static bool Inside(int row, int col) => row is >= 0 and < 8 && col is >= 0 and < 8;
 
     internal void Apply(ChessMove move)

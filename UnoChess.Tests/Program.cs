@@ -11,10 +11,25 @@ var tests = new (string Name, Action Run)[]
         Equal(5, white.Hand.Count);
         Equal(5, game.ViewFor(1).Hand.Count);
         Equal(32, white.Board.Count(piece => piece is not null));
-        Equal(0, white.CurrentPlayer);
+        Equal(PieceColor.White, white.PlayerColors[white.CurrentPlayer]);
         Equal("card", white.Phase);
         Equal(CardKind.Number, white.TopCard.Kind);
-        Equal(PieceColor.White, white.PlayerColors[0]);
+        False(white.InCheck);
+    }),
+    ("New games randomly assign both armies, start White's owner, and repeat seeded deals", () =>
+    {
+        var whiteOwners = new HashSet<int>();
+        for (var seed = 0; seed < 64; seed++)
+        {
+            var game = new UnoGame(seed);
+            var view = game.ViewFor(0);
+            whiteOwners.Add(view.CurrentPlayer);
+            Equal(PieceColor.White, view.PlayerColors[view.CurrentPlayer]);
+            Equal(PieceColor.Black, view.PlayerColors[1 - view.CurrentPlayer]);
+            Equal(Snapshot(game), Snapshot(new UnoGame(seed)));
+            Equal(view.CurrentPlayer, game.ViewFor(1).CurrentPlayer);
+        }
+        True(whiteOwners.SetEquals([0, 1]));
     }),
     ("The deck has 108 cards, the standard distribution, and unique IDs", () =>
     {
@@ -43,10 +58,10 @@ var tests = new (string Name, Action Run)[]
         NoMove(board, PieceColor.White, "a1", "a3");
         NoMove(board, PieceColor.White, "e2", "f3");
     }),
-    ("Pinned pieces cannot expose their king", () =>
+    ("Pieces may move away from an attacked king", () =>
     {
         var board = ChessPosition.FromFen("k3r3/8/8/8/8/8/4R3/4K3 w - - 0 1");
-        NoMove(board, PieceColor.White, "e2", "d2");
+        HasMove(board, PieceColor.White, "e2", "d2");
         HasMove(board, PieceColor.White, "e2", "e8");
     }),
     ("Alternating initial-position move trees match chess perft counts", () =>
@@ -55,26 +70,30 @@ var tests = new (string Name, Action Run)[]
         Equal(400L, Perft(board, PieceColor.White, 2));
         Equal(8902L, Perft(board, PieceColor.White, 3));
     }),
-    ("A checked king must move to a safe square", () =>
+    ("Kings may move into attacked squares", () =>
     {
         var board = ChessPosition.FromFen("k3r3/8/8/8/8/8/8/4K3 w - - 0 1");
-        True(board.InCheck(PieceColor.White));
         HasMove(board, PieceColor.White, "e1", "d1");
-        NoMove(board, PieceColor.White, "e1", "e2");
+        HasMove(board, PieceColor.White, "e1", "e2");
     }),
-    ("Checkmate and stalemate are distinct positions", () =>
+    ("Former checkmate and stalemate positions still have movement-legal king moves", () =>
     {
         var mate = ChessPosition.FromFen("7k/6Q1/5K2/8/8/8/8/8 b - - 0 1");
-        True(mate.InCheck(PieceColor.Black));
-        Equal(0, mate.LegalMoves(PieceColor.Black).Count);
+        HasMove(mate, PieceColor.Black, "h8", "g7");
+        HasMove(mate, PieceColor.Black, "h8", "h7");
         var stale = ChessPosition.FromFen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
-        False(stale.InCheck(PieceColor.Black));
-        Equal(0, stale.LegalMoves(PieceColor.Black).Count);
+        HasMove(stale, PieceColor.Black, "h8", "g8");
+        HasMove(stale, PieceColor.Black, "h8", "h7");
     }),
-    ("Castling cannot cross an attacked square", () =>
+    ("Castling ignores attacked start, transit and destination squares but requires a clear path", () =>
     {
-        var board = ChessPosition.FromFen("k4r2/8/8/8/8/8/8/4K2R w K - 0 1");
-        NoMove(board, PieceColor.White, "e1", "g1");
+        foreach (var blackRank in new[] { "k3r3", "k4r2", "k5r1" })
+        {
+            var board = ChessPosition.FromFen($"{blackRank}/8/8/8/8/8/8/4K2R w K - 0 1");
+            HasMove(board, PieceColor.White, "e1", "g1");
+        }
+        var blocked = ChessPosition.FromFen("k7/8/8/8/8/8/8/4KN1R w K - 0 1");
+        NoMove(blocked, PieceColor.White, "e1", "g1");
     }),
     ("Legal castling moves both king and rook", () =>
     {
@@ -110,10 +129,10 @@ var tests = new (string Name, Action Run)[]
         expired.Apply(Move("h8", "g8"));
         NoMove(expired, PieceColor.White, "e5", "d6");
     }),
-    ("En passant cannot expose your king", () =>
+    ("En passant remains legal when it exposes a king", () =>
     {
         var board = ChessPosition.FromFen("k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
-        NoMove(board, PieceColor.White, "e5", "d6");
+        HasMove(board, PieceColor.White, "e5", "d6");
     }),
     ("Promotion offers all four pieces and applies the selected piece", () =>
     {
@@ -124,12 +143,26 @@ var tests = new (string Name, Action Run)[]
         board.Apply(Move("a7", "a8", PieceKind.Knight));
         Equal(PieceKind.Knight, board.Board[Square("a8")]!.Kind);
     }),
-    ("Kings cannot be captured or moved next to each other", () =>
+    ("Kings are capturable pieces and may move next to or capture each other", () =>
     {
         var board = ChessPosition.FromFen("4k3/8/8/8/8/8/4R3/4K3 w - - 0 1");
-        NoMove(board, PieceColor.White, "e2", "e8");
+        HasMove(board, PieceColor.White, "e2", "e8");
+        board.Apply(Move("e2", "e8"));
+        Equal(PieceKind.Rook, board.Board[Square("e8")]!.Kind);
+        Equal(PieceColor.White, board.Board[Square("e8")]!.Color);
         var kings = ChessPosition.FromFen("8/8/8/8/8/4k3/8/4K3 w - - 0 1");
-        NoMove(kings, PieceColor.White, "e1", "e2");
+        HasMove(kings, PieceColor.White, "e1", "e2");
+        kings.Apply(Move("e1", "e2"));
+        HasMove(kings, PieceColor.White, "e2", "e3");
+        kings.Apply(Move("e2", "e3"));
+        Equal(PieceColor.White, kings.Board[Square("e3")]!.Color);
+        False(kings.Board.Any(p => p?.Color == PieceColor.Black));
+    }),
+    ("Armies without a king retain their remaining pieces' moves", () =>
+    {
+        var board = ChessPosition.FromFen("8/p7/8/8/8/8/7P/8 w - - 0 1");
+        HasMove(board, PieceColor.Black, "a7", "a6");
+        HasMove(board, PieceColor.White, "h2", "h4");
     }),
     ("Number cards match either number or color", () =>
     {
@@ -173,7 +206,7 @@ var tests = new (string Name, Action Run)[]
         Equal("card", game.ViewFor(0).Phase);
         Equal(0, game.ViewFor(0).MovesRemaining);
     }),
-    ("Zero grants no moves and passes even while checked", () =>
+    ("Zero grants no moves and passes even when a king is attacked", () =>
     {
         var zero = Card(CardColor.Red, 0);
         var game = Game([zero, Card(CardColor.Blue, 1)], fen: "k3r3/8/8/8/8/8/8/4K3 w - - 0 1");
@@ -182,7 +215,7 @@ var tests = new (string Name, Action Run)[]
         Equal("card", game.ViewFor(0).Phase);
         Equal(0, game.ViewFor(0).MovesRemaining);
     }),
-    ("A checking number card keeps every move exclusive to its player before the opponent's fresh budget", () =>
+    ("Number-card moves remain exclusive to their player before the opponent's fresh budget", () =>
     {
         var three = Card(CardColor.Red, 3);
         var two = Card(CardColor.Red, 2);
@@ -209,7 +242,7 @@ var tests = new (string Name, Action Run)[]
         Equal(1, game.ViewFor(1).CurrentPlayer);
         Equal("card", game.ViewFor(1).Phase);
         Equal(0, game.ViewFor(1).MovesRemaining);
-        True(game.ViewFor(1).InCheck);
+        False(game.ViewFor(1).InCheck);
         RejectedWithoutMutation(game, 1, MoveAction("h8", "g8"));
         Accepted(game, 1, Play(two));
         Equal(2, game.ViewFor(1).MovesRemaining);
@@ -226,25 +259,84 @@ var tests = new (string Name, Action Run)[]
         Equal("card", game.ViewFor(0).Phase);
         Equal(0, game.ViewFor(0).MovesRemaining);
     }),
-    ("Checkmate wins on the first of five moves without handing the turn to the opponent", () =>
+    ("A formerly checkmating move continues until the last opposing king is captured", () =>
     {
         var game = GameInMovePhase("7k/5Q2/5K2/8/8/8/8/8 w - - 0 1", moves: 5, skip: true);
         Accepted(game, 0, MoveAction("f7", "g7"));
+        True(game.ViewFor(0).Winner is null);
+        True(game.ViewFor(0).Result is null);
+        Equal("move", game.ViewFor(0).Phase);
+        Equal(4, game.ViewFor(0).MovesRemaining);
+        False(game.ViewFor(0).InCheck);
+        Accepted(game, 0, MoveAction("g7", "h8"));
         Equal<int?>(0, game.ViewFor(0).Winner);
         Equal(0, game.ViewFor(0).CurrentPlayer);
         Equal(0, game.ViewFor(0).MovesRemaining);
         Equal("finished", game.ViewFor(0).Phase);
-        True(game.ViewFor(0).Result?.Contains("checkmate", StringComparison.OrdinalIgnoreCase) == true);
+        True(game.ViewFor(0).Result?.Contains("every opposing chess piece", StringComparison.OrdinalIgnoreCase) == true);
         RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
     }),
-    ("Stalemate ends the game as a draw", () =>
+    ("Capturing the king does not win while a pawn remains, and capturing that last pawn wins", () =>
+    {
+        var game = GameInMovePhase("7k/p7/8/8/8/8/7R/K7 w - - 0 1", moves: 5);
+        Accepted(game, 0, MoveAction("h2", "h8"));
+        True(game.ViewFor(0).Winner is null);
+        Equal("move", game.ViewFor(0).Phase);
+        Equal(4, game.ViewFor(0).MovesRemaining);
+        Equal(1, game.ViewFor(0).Board.Count(p => p?.Color == PieceColor.Black));
+        Equal(PieceKind.Pawn, game.ViewFor(0).Board[Square("a7")]!.Kind);
+        Accepted(game, 0, MoveAction("h8", "a8"));
+        Accepted(game, 0, MoveAction("a8", "a7"));
+        Equal<int?>(0, game.ViewFor(0).Winner);
+        Equal("finished", game.ViewFor(0).Phase);
+        Equal(0, game.ViewFor(0).MovesRemaining);
+        False(game.ViewFor(0).Board.Any(p => p?.Color == PieceColor.Black));
+    }),
+    ("A pawn can capture the final opposing king while promoting", () =>
+    {
+        var game = GameInMovePhase("1k6/P7/8/8/8/8/8/7K w - - 0 1", moves: 3);
+        Accepted(game, 0, MoveAction("a7", "b8", PieceKind.Knight));
+        Equal<int?>(0, game.ViewFor(0).Winner);
+        Equal(PieceKind.Knight, game.ViewFor(0).Board[Square("b8")]!.Kind);
+        Equal("finished", game.ViewFor(0).Phase);
+    }),
+    ("A former stalemate leaves the next player a normal card turn", () =>
     {
         var game = GameInMovePhase("7k/4Q3/6K1/8/8/8/8/8 w - - 0 1", moves: 1);
         Accepted(game, 0, MoveAction("e7", "f7"));
         var view = game.ViewFor(0);
         True(view.Winner is null);
-        True(view.Result?.Contains("stalemate", StringComparison.OrdinalIgnoreCase) == true);
-        RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
+        True(view.Result is null);
+        Equal("card", view.Phase);
+        Equal(1, view.CurrentPlayer);
+    }),
+    ("An immobile army ends only its move sequence without a win or recursive turn passing", () =>
+    {
+        var three = Card(CardColor.Red, 3);
+        var two = Card(CardColor.Red, 2);
+        var game = Game([three, Card(CardColor.Blue, 1)], fen: "8/8/8/8/8/p7/P7/8 w - - 0 1",
+            opponentHand: [two, Card(CardColor.Green, 1)]);
+        var boardBefore = JsonSerializer.Serialize(game.ViewFor(0).Board);
+        Accepted(game, 0, Play(three));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("card", game.ViewFor(1).Phase);
+        Equal(0, game.ViewFor(1).MovesRemaining);
+        True(game.ViewFor(1).Winner is null);
+        True(game.ViewFor(1).Result is null);
+        Accepted(game, 1, Play(two));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("card", game.ViewFor(0).Phase);
+        Equal(boardBefore, JsonSerializer.Serialize(game.ViewFor(0).Board));
+    }),
+    ("A piece becoming immobile midway through its budget hands over only the card turn", () =>
+    {
+        var game = GameInMovePhase("8/8/8/8/p7/8/P7/8 w - - 0 1", moves: 3);
+        Accepted(game, 0, MoveAction("a2", "a3"));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("card", game.ViewFor(1).Phase);
+        Equal(0, game.ViewFor(1).MovesRemaining);
+        True(game.ViewFor(1).Winner is null);
+        True(game.ViewFor(1).Result is null);
     }),
     ("Reverse swaps army ownership and permits movement with the new army", () =>
     {
@@ -259,7 +351,7 @@ var tests = new (string Name, Action Run)[]
         Accepted(game, 0, MoveAction("e7", "e6"));
         Equal(1, game.ViewFor(0).CurrentPlayer);
     }),
-    ("Reverse retains its move even when swapping a checked army to the opponent", () =>
+    ("Reverse retains its move when either army's king is attacked", () =>
     {
         var reverse = Card(CardColor.Red, CardKind.Reverse);
         var game = Game([reverse, Card(CardColor.Blue, 1)], fen: "k3r3/8/8/8/8/8/8/4K3 w - - 0 1");
@@ -275,7 +367,19 @@ var tests = new (string Name, Action Run)[]
         Accepted(game, 0, MoveAction("e8", "e7"));
         Equal(1, game.ViewFor(1).CurrentPlayer);
         Equal("card", game.ViewFor(1).Phase);
-        True(game.ViewFor(1).InCheck);
+        False(game.ViewFor(1).InCheck);
+    }),
+    ("Capturing the last opposing piece after Reverse awards the army's current owner", () =>
+    {
+        var reverse = Card(CardColor.Red, CardKind.Reverse);
+        var game = Game([reverse, Card(CardColor.Blue, 1)], fen: "7r/8/8/8/8/8/7P/8 w - - 0 1");
+        Accepted(game, 0, Play(reverse));
+        Equal(PieceColor.Black, game.ViewFor(0).PlayerColors[0]);
+        Accepted(game, 0, MoveAction("h8", "h2"));
+        Equal<int?>(0, game.ViewFor(0).Winner);
+        Equal("finished", game.ViewFor(0).Phase);
+        Equal(PieceColor.Black, game.ViewFor(0).Board[Square("h2")]!.Color);
+        False(game.ViewFor(0).Board.Any(p => p?.Color == PieceColor.White));
     }),
     ("Skip gives the same player the next card turn", () =>
     {
@@ -286,7 +390,7 @@ var tests = new (string Name, Action Run)[]
         Equal(0, game.ViewFor(0).CurrentPlayer);
         Equal("card", game.ViewFor(0).Phase);
     }),
-    ("Giving nonmate check does not cancel Skip", () =>
+    ("Threatening a king does not cancel Skip", () =>
     {
         var skip = Card(CardColor.Red, CardKind.Skip);
         var next = Card(CardColor.Red, 2);
@@ -464,7 +568,7 @@ var tests = new (string Name, Action Run)[]
             Equal(beforeBoard, JsonSerializer.Serialize(game.ViewFor(0).Board));
         }
     }),
-    ("A completed draw-card turn passes its check and penalty, and stacking requires a legal escape", () =>
+    ("Draw-card stacking keeps normal movement rules even when a king is attacked", () =>
     {
         var first = Card(CardColor.Red, CardKind.DrawTwo);
         var response = Card(CardColor.Blue, CardKind.DrawTwo);
@@ -473,12 +577,12 @@ var tests = new (string Name, Action Run)[]
         Accepted(game, 0, Play(first));
         Accepted(game, 0, MoveAction("a2", "h2"));
         Equal(1, game.ViewFor(1).CurrentPlayer);
-        True(game.ViewFor(1).InCheck);
+        False(game.ViewFor(1).InCheck);
         Equal(2, game.ViewFor(1).PendingDrawCount);
         Accepted(game, 1, Play(response));
         Equal(4, game.ViewFor(1).PendingDrawCount);
-        RejectedWithoutMutation(game, 1, MoveAction("h8", "h7"));
-        Accepted(game, 1, MoveAction("h8", "g8"));
+        RejectedWithoutMutation(game, 1, MoveAction("h8", "f8"));
+        Accepted(game, 1, MoveAction("h8", "h7"));
         Equal(0, game.ViewFor(0).CurrentPlayer);
         Equal(4, game.ViewFor(0).PendingDrawCount);
     }),
