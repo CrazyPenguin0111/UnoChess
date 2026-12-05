@@ -590,6 +590,99 @@ await ColorsAction(colorsHost, new GameAction { Kind = "move", From = reverseMov
 Check(colorsHost.View.CurrentPlayer == 1 && colorsGuest.View.CurrentPlayer == 1 && colorsGuest.View.PlayerColors[1] == PieceColor.Black &&
     colorsHost.View.Revision == colorsGuest.View.Revision && colorsGuest.View.Phase == "card",
     "After the Reverse move, the guest keeps its own seat and receives the next turn with Black");
+
+// Reach the reported blocked-pawn position through a legal final White move.
+// Only the starting board is injected; the number card, move, draw result and
+// rematch use the real service and its production serialized messages.
+var stalemateGame = FindGame((hostView, _) => hostView.CurrentPlayer == 0 &&
+    hostView.Hand.Any(card => card.Kind == CardKind.Number && card.Number == 1 && Match(card, hostView)));
+var stalemateHostInitial = stalemateGame.ViewFor(0);
+var stalemateOne = stalemateHostInitial.Hand.First(card => card.Kind == CardKind.Number && card.Number == 1 && Match(card, stalemateHostInitial));
+var positionField = typeof(UnoGame).GetField("_position", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+var beforeStalematePosition = positionField.FieldType.GetMethod("FromFen", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
+    .Invoke(null, ["8/8/4N3/4p3/6P1/3BP3/P1P4P/8 w - - 0 1"]);
+positionField.SetValue(stalemateGame, beforeStalematePosition);
+var stalemateHostRuntime = new FakeRuntime();
+var stalemateGuestRuntime = new FakeRuntime();
+await using var stalemateHost = new GameSession(stalemateHostRuntime, new FakeNavigation());
+await using var stalemateGuest = new GameSession(stalemateGuestRuntime, new FakeNavigation());
+await stalemateHost.CreateRoom();
+SetSessionGame(stalemateHost, stalemateGame);
+await stalemateGuest.JoinRoom(stalemateHost.RoomCode);
+await stalemateGuest.OnConnected();
+await stalemateHost.OnConnected();
+int stalemateHostRead = 0, stalemateGuestRead = 0;
+async Task RelayStalemate()
+{
+    var messages = 0;
+    while (stalemateHostRead < stalemateHostRuntime.Module.Sent.Count || stalemateGuestRead < stalemateGuestRuntime.Module.Sent.Count)
+    {
+        if (++messages > 100) throw new Exception("Stalemate relay entered a loop.");
+        if (stalemateHostRead < stalemateHostRuntime.Module.Sent.Count)
+            await stalemateGuest.OnMessage(stalemateHostRuntime.Module.Sent[stalemateHostRead++]);
+        if (stalemateGuestRead < stalemateGuestRuntime.Module.Sent.Count)
+            await stalemateHost.OnMessage(stalemateGuestRuntime.Module.Sent[stalemateGuestRead++]);
+    }
+}
+await RelayStalemate();
+var stalemateGameId = MessageGameId(stalemateHostRuntime.Module.Sent.Last());
+await stalemateHost.Submit(new GameAction { Kind = "play", CardId = stalemateOne.Id });
+await RelayStalemate();
+Check(stalemateHost.View!.Phase == "move" && stalemateHost.View.MovesRemaining == 1 &&
+    stalemateHost.View.LegalMoves.Any(move => move.From == 44 && move.To == 36) && stalemateGuest.View!.Phase == "move",
+    "The stalemate setup grants White one legal e3-e4 move through its number card");
+await stalemateHost.Submit(new GameAction { Kind = "move", From = 44, To = 36 });
+await RelayStalemate();
+Check(stalemateHost.Error is null && stalemateGuest.Error is null &&
+    stalemateHost.View.Phase == "finished" && stalemateGuest.View!.Phase == "finished" &&
+    stalemateHost.View.Winner is null && stalemateGuest.View.Winner is null &&
+    stalemateHost.View.Result?.Contains("stalemate", StringComparison.OrdinalIgnoreCase) == true &&
+    stalemateGuest.View.Result == stalemateHost.View.Result && stalemateGuest.View.Revision == stalemateHost.View.Revision,
+    "Blocking Black's final pawn publishes the same finished stalemate draw to both browsers");
+Check(stalemateHost.View.Board[28] is { Color: PieceColor.Black, Kind: PieceKind.Pawn } &&
+    stalemateHost.View.Board[36] is { Color: PieceColor.White, Kind: PieceKind.Pawn } &&
+    stalemateHost.View.Board.Count(piece => piece?.Color == PieceColor.Black) == 1 &&
+    stalemateHost.View.MovesRemaining == 0 && stalemateGuest.View!.MovesRemaining == 0 &&
+    stalemateHost.View.LegalMoves.Count == 0 && stalemateGuest.View.LegalMoves.Count == 0,
+    "The stalemate preserves Black's uncaptured e5 pawn and clears both move allowances");
+var finishedStalemateHost = JsonSerializer.Serialize(stalemateHost.View, options);
+var finishedStalemateGuest = JsonSerializer.Serialize(stalemateGuest.View, options);
+foreach (var actor in new[] { stalemateHost, stalemateGuest })
+{
+    foreach (var action in new[]
+    {
+        new GameAction { Kind = "play", CardId = actor.View!.Hand[0].Id },
+        new GameAction { Kind = "draw" },
+        new GameAction { Kind = "move", From = 28, To = 36 }
+    })
+    {
+        await actor.Submit(action);
+        await RelayStalemate();
+        if (actor.Error is null || actor.Busy ||
+            JsonSerializer.Serialize(stalemateHost.View, options) != finishedStalemateHost ||
+            JsonSerializer.Serialize(stalemateGuest.View, options) != finishedStalemateGuest)
+            throw new Exception($"A post-stalemate {action.Kind} changed the finished match.");
+    }
+}
+Check(true, "Neither player can play a card, draw or move after the synchronized stalemate");
+await stalemateGuest.RequestRematch();
+await RelayStalemate();
+Check(stalemateHost.View.Phase == "finished" && stalemateGuest.View!.Phase == "finished" &&
+    MessageGameId(stalemateHostRuntime.Module.Sent.Last()) == stalemateGameId,
+    "A stalemate remains final until both players request a rematch");
+await stalemateHost.RequestRematch();
+await RelayStalemate();
+Check(MessageGameId(stalemateHostRuntime.Module.Sent.Last()) != stalemateGameId &&
+    stalemateHost.View.Phase == "card" && stalemateGuest.View!.Phase == "card" &&
+    stalemateHost.View.Revision == 0 && stalemateGuest.View.Revision == 0 &&
+    stalemateHost.View.Winner is null && stalemateGuest.View.Winner is null &&
+    stalemateHost.View.Result is null && stalemateGuest.View.Result is null &&
+    stalemateHost.View.PlayerColors.SequenceEqual(stalemateGuest.View.PlayerColors) &&
+    stalemateHost.View.CurrentPlayer == stalemateGuest.View.CurrentPlayer &&
+    stalemateHost.View.PlayerColors[stalemateHost.View.CurrentPlayer] == PieceColor.White &&
+    stalemateHost.View.HandCounts.SequenceEqual(new[] { 5, 5 }) && stalemateGuest.View.HandCounts.SequenceEqual(new[] { 5, 5 }) &&
+    stalemateHost.View.Board.Count(piece => piece is not null) == 32 && stalemateHost.Seat == 0 && stalemateGuest.Seat == 1,
+    "Mutual rematch after stalemate deals fresh hands and synchronizes a new White-first army assignment");
 Console.WriteLine($"{passed} session checks passed.");
 
 static void SetSessionGame(GameSession session, UnoGame game) =>

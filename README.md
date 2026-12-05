@@ -40,16 +40,17 @@ When the draw pile runs out, previously played cards are shuffled back into it, 
 
 You win **immediately when you play your last card**, before its chess moves or action effect, or when you **capture every piece in the opponent's current army, including all pawns**. Capturing only the king does not win.
 
+**Stalemate is a draw with neither player winning.** It occurs when the active player's remaining army has no legal chess moves. This is checked when their turn begins, before playing or drawing cards, during their move sequence, and after Reverse changes their army. The other army's mobility is checked only when its turn arrives; Skip still skips that turn.
+
 ### Chess and variant details
 
 - Pieces keep their standard movement, including en passant and promotion. Kings move one square and can be captured like other pieces. There is no check, checkmate, or king-safety restriction.
 - Castling requires an unmoved king and rook in their starting positions with an empty path. Attacked squares do not prevent it.
-- If your army runs out of legal moves during a sequence, that sequence ends. The game continues with the next card turn, following Skip if it was played.
 - Reverse exchanges players' armies, not the physical locations or movement directions of the pieces. You take the card's move with your new army.
 - A 0 card gives zero moves and ends the turn. Exhausting all drawable cards without a match also passes.
 - En passant is available only on the immediately following chess move, even when one player has several moves in a row. Card actions alone do not consume it.
 - Action cards match an identical symbol across colors. Wild Draw 4 is always playable. There is no requirement to call “UNO.”
-- There are no automatic draws or scoring rounds. You can leave and start another room by agreement.
+- There are no repetition, fifty-move, or insufficient-material draws, and no scoring rounds. You can leave and start another room by agreement.
 
 ## Run locally
 

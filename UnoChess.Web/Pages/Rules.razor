@@ -62,15 +62,15 @@
             <ul>
                 <li>Pieces keep their standard movement, including en passant and promotion. Kings move one square and can be captured like other pieces. There is no check, checkmate, or king-safety restriction.</li>
                 <li>Castling requires an unmoved king and rook in their starting positions with an empty path. Attacked squares do not prevent it.</li>
-                <li>If your army has no legal moves, its move sequence ends. The next card turn begins, following Skip if it was played.</li>
                 <li>En passant is available only on the immediately following chess move, including within one player's move sequence. Card actions alone do not consume it.</li>
             </ul>
         </section>
 
         <section class="rules-section" aria-labelledby="winning-heading">
-            <h2 id="winning-heading">Winning</h2>
+            <h2 id="winning-heading">Winning and stalemate</h2>
             <p>You win by capturing every piece in your opponent's current army, including all pawns, or by playing your last card. Capturing only the king does not win. Playing your last card wins immediately, before its action effect or chess moves. You do not need to call “UNO.”</p>
-            <p>There are no automatic draws or scoring rounds.</p>
+            <p>If the active player's remaining army has no legal chess moves, the game ends in stalemate with neither player winning. This is checked when their turn begins, before playing or drawing cards, during their move sequence, and after Reverse changes their army. The other army's mobility is checked only when its turn arrives; Skip still skips that turn.</p>
+            <p>There are no repetition, fifty-move, or insufficient-material draws, and no scoring rounds.</p>
         </section>
 
         <section class="rules-section" aria-labelledby="rooms-heading">

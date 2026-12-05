@@ -310,7 +310,7 @@ var tests = new (string Name, Action Run)[]
         Equal("card", view.Phase);
         Equal(1, view.CurrentPlayer);
     }),
-    ("An immobile army ends only its move sequence without a win or recursive turn passing", () =>
+    ("An already immobile army draws before it can play a card", () =>
     {
         var three = Card(CardColor.Red, 3);
         var two = Card(CardColor.Red, 2);
@@ -318,25 +318,133 @@ var tests = new (string Name, Action Run)[]
             opponentHand: [two, Card(CardColor.Green, 1)]);
         var boardBefore = JsonSerializer.Serialize(game.ViewFor(0).Board);
         Accepted(game, 0, Play(three));
-        Equal(1, game.ViewFor(1).CurrentPlayer);
-        Equal("card", game.ViewFor(1).Phase);
+        Equal(0, game.ViewFor(1).CurrentPlayer);
+        Equal("finished", game.ViewFor(1).Phase);
         Equal(0, game.ViewFor(1).MovesRemaining);
         True(game.ViewFor(1).Winner is null);
-        True(game.ViewFor(1).Result is null);
-        Accepted(game, 1, Play(two));
-        Equal(0, game.ViewFor(0).CurrentPlayer);
-        Equal("card", game.ViewFor(0).Phase);
+        Equal("Draw by stalemate.", game.ViewFor(1).Result);
+        Equal(2, game.ViewFor(0).Hand.Count);
+        Equal(1, game.ViewFor(0).Revision);
+        RejectedWithoutMutation(game, 1, Play(two));
         Equal(boardBefore, JsonSerializer.Serialize(game.ViewFor(0).Board));
     }),
-    ("A piece becoming immobile midway through its budget hands over only the card turn", () =>
+    ("An active army becoming immobile midway through its budget immediately draws", () =>
     {
         var game = GameInMovePhase("8/8/8/8/p7/8/P7/8 w - - 0 1", moves: 3);
         Accepted(game, 0, MoveAction("a2", "a3"));
-        Equal(1, game.ViewFor(1).CurrentPlayer);
-        Equal("card", game.ViewFor(1).Phase);
+        Equal(0, game.ViewFor(1).CurrentPlayer);
+        Equal("finished", game.ViewFor(1).Phase);
         Equal(0, game.ViewFor(1).MovesRemaining);
         True(game.ViewFor(1).Winner is null);
-        True(game.ViewFor(1).Result is null);
+        Equal("Draw by stalemate.", game.ViewFor(1).Result);
+    }),
+    ("The reported kingless blocked-pawn position draws before any normal or penalty draw", () =>
+    {
+        const string reported = "8/8/4N3/4p3/4P1P1/3B4/P1P4P/8 b - - 0 1";
+        foreach (var pending in new[] { 0, 6 })
+        {
+            var game = UnoGame.CreateForTesting(new GameFixture
+            {
+                Fen = reported,
+                CurrentPlayer = 1,
+                Hands = [[Card(CardColor.Red, 3)], [Card(CardColor.Blue, 1), Card(CardColor.Red, CardKind.DrawTwo)]],
+                DrawPile = [Card(CardColor.Green, 7), Card(CardColor.Red, 5)],
+                PendingDrawCount = pending
+            });
+            var beforeHand = JsonSerializer.Serialize(game.ViewFor(1).Hand);
+            var beforeBoard = JsonSerializer.Serialize(game.ViewFor(1).Board);
+            var beforeTop = game.ViewFor(1).TopCard.Id;
+            RejectedWithoutMutation(game, 0, new GameAction { Kind = "draw" });
+            Accepted(game, 1, new GameAction { Kind = "draw" });
+            Equal("finished", game.ViewFor(1).Phase);
+            Equal("Draw by stalemate.", game.ViewFor(1).Result);
+            True(game.ViewFor(1).Winner is null);
+            False(game.ViewFor(1).InCheck);
+            Equal(1, game.ViewFor(1).Revision);
+            Equal(0, game.ViewFor(1).PendingDrawCount);
+            Equal(beforeHand, JsonSerializer.Serialize(game.ViewFor(1).Hand));
+            Equal(beforeBoard, JsonSerializer.Serialize(game.ViewFor(1).Board));
+            Equal(beforeTop, game.ViewFor(1).TopCard.Id);
+            RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
+        }
+    }),
+    ("Normal handoff detects the reported stalemate before Black's card turn", () =>
+    {
+        var game = GameInMovePhase("8/8/8/4p1N1/4P1P1/3B4/P1P4P/8 w - - 0 1", moves: 1);
+        Accepted(game, 0, MoveAction("g5", "e6"));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("finished", game.ViewFor(1).Phase);
+        Equal("Draw by stalemate.", game.ViewFor(1).Result);
+        Equal(PieceKind.Knight, game.ViewFor(1).Board[Square("e6")]!.Kind);
+        True(game.ViewFor(1).Winner is null);
+        Equal(2, game.ViewFor(1).Hand.Count);
+    }),
+    ("An inactive blocked army does not end another player's unfinished move sequence", () =>
+    {
+        var game = GameInMovePhase("8/8/8/4p1N1/4P1P1/3B4/P1P4P/8 w - - 0 1", moves: 2);
+        Accepted(game, 0, MoveAction("g5", "e6"));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("move", game.ViewFor(0).Phase);
+        Equal(1, game.ViewFor(0).MovesRemaining);
+        True(game.ViewFor(0).Result is null);
+        RejectedWithoutMutation(game, 1, new GameAction { Kind = "draw" });
+        Accepted(game, 0, MoveAction("e6", "g5"));
+        Equal(1, game.ViewFor(1).CurrentPlayer);
+        Equal("Draw by stalemate.", game.ViewFor(1).Result);
+    }),
+    ("Skip ignores the blocked opponent and checks the player who actually keeps the turn", () =>
+    {
+        var game = GameInMovePhase("8/8/8/4p1N1/4P1P1/3B4/P1P4P/8 w - - 0 1", moves: 1, skip: true);
+        Accepted(game, 0, MoveAction("g5", "e6"));
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("card", game.ViewFor(0).Phase);
+        True(game.ViewFor(0).Result is null);
+        var blockedSelf = GameInMovePhase("8/8/8/8/p7/8/P7/8 w - - 0 1", moves: 1, skip: true);
+        Accepted(blockedSelf, 0, MoveAction("a2", "a3"));
+        Equal(0, blockedSelf.ViewFor(0).CurrentPlayer);
+        Equal("Draw by stalemate.", blockedSelf.ViewFor(0).Result);
+    }),
+    ("Reverse draws when the newly owned army is blocked", () =>
+    {
+        var reverse = Card(CardColor.Red, CardKind.Reverse);
+        var game = Game([reverse, Card(CardColor.Blue, 1)], fen: "8/8/4N3/4p3/4P1P1/3B4/P1P4P/8 w - - 0 1");
+        Accepted(game, 0, Play(reverse));
+        Equal(PieceColor.Black, game.ViewFor(0).PlayerColors[0]);
+        Equal(0, game.ViewFor(0).CurrentPlayer);
+        Equal("finished", game.ViewFor(0).Phase);
+        Equal("Draw by stalemate.", game.ViewFor(0).Result);
+        True(game.ViewFor(0).Winner is null);
+    }),
+    ("A blocked pawn with a legal diagonal capture is not stalemated", () =>
+    {
+        var game = UnoGame.CreateForTesting(new GameFixture
+        {
+            Fen = "8/8/4N3/4p3/3PP1P1/3B4/P1P4P/8 b - - 0 1",
+            CurrentPlayer = 1,
+            Phase = "move",
+            MovesRemaining = 1,
+            Hands = [[Card(CardColor.Red, 3)], [Card(CardColor.Blue, 1)]]
+        });
+        Accepted(game, 1, MoveAction("e5", "d4"));
+        Equal("card", game.ViewFor(0).Phase);
+        True(game.ViewFor(0).Result is null);
+        Equal(PieceColor.Black, game.ViewFor(0).Board[Square("d4")]!.Color);
+    }),
+    ("Capture-all and last-card wins take priority over post-action stalemate", () =>
+    {
+        var capture = GameInMovePhase("8/8/8/8/p7/8/1P6/8 w - - 0 1", moves: 3);
+        Accepted(capture, 0, MoveAction("b2", "b3"));
+        Accepted(capture, 0, MoveAction("b3", "a4"));
+        Equal<int?>(0, capture.ViewFor(0).Winner);
+        True(capture.ViewFor(0).Result?.Contains("every opposing chess piece") == true);
+        foreach (var last in new[] { Card(CardColor.Red, 0), Card(CardColor.Red, CardKind.Reverse) })
+        {
+            var game = Game([last], fen: "8/8/4N3/4p3/4P1P1/3B4/P1P4P/8 w - - 0 1");
+            Accepted(game, 0, Play(last));
+            Equal<int?>(0, game.ViewFor(0).Winner);
+            True(game.ViewFor(0).Result?.Contains("last Uno card") == true);
+            Equal(PieceColor.White, game.ViewFor(0).PlayerColors[0]);
+        }
     }),
     ("Reverse swaps army ownership and permits movement with the new army", () =>
     {

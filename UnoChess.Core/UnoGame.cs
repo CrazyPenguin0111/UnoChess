@@ -74,6 +74,13 @@ public sealed class UnoGame
         if (action is null) return Fail("An action is required.");
         if (_phase == "finished") return Fail("This game has finished.");
         if (player != _currentPlayer) return Fail("Wait for your turn.");
+        // Settle an already blocked active turn before any card is played or drawn.
+        // Treat the terminal transition as an accepted action so room hosts publish it.
+        if (FinishIfStalemate())
+        {
+            _revision++;
+            return Ok();
+        }
         var result = action.Kind switch
         {
             "play" => PlayCard(action),
@@ -123,11 +130,7 @@ public sealed class UnoGame
         else
         {
             _phase = "move";
-            if (_position.LegalMoves(_playerColors[_currentPlayer]).Count == 0)
-            {
-                AddLog($"Player {_currentPlayer + 1} has no legal chess moves. Their move sequence ends.");
-                EndTurn();
-            }
+            FinishIfStalemate();
         }
         return Ok();
     }
@@ -190,12 +193,7 @@ public sealed class UnoGame
             return Ok();
         }
         if (_movesRemaining == 0) EndTurn();
-        else if (_position.LegalMoves(color).Count == 0)
-        {
-            // In a multi-move turn a side can exhaust its mobility before its budget.
-            // The opponent gets the next turn rather than leaving the game stuck.
-            EndTurn();
-        }
+        else FinishIfStalemate();
         return Ok();
     }
 
@@ -214,6 +212,16 @@ public sealed class UnoGame
         _skipOpponent = false;
         _movesRemaining = 0;
         _phase = "card";
+        FinishIfStalemate();
+    }
+
+    private bool FinishIfStalemate()
+    {
+        var color = _playerColors[_currentPlayer];
+        if (!_position.Board.Any(piece => piece?.Color == color) || _position.LegalMoves(color).Count != 0)
+            return false;
+        Finish(null, "Draw by stalemate.");
+        return true;
     }
 
     private void Finish(int? winner, string result)
